@@ -1,4 +1,4 @@
-import { html, render, useState, useEffect, useLayoutEffect, useMemo, useRef } from './vendor/preact-htm.js';
+import { options, html, render, useState, useEffect, useLayoutEffect, useMemo, useRef } from './vendor/preact-htm.js';
 import {
   CATS, cat, catOf, guessCategory, learnedCategory, registerCats, customCategory, applyCats, titleStarts, CURRENCIES, uid, today, fmt, parseAmount, groupAmount, myImpact, allocate, baseAmount, shares,
   balances, settle, stats, debtMove, vocative, toIban, spayd, dateLabel, seed, nextDue, runRecurring,
@@ -1346,6 +1346,16 @@ function primeKeyboard() {
   primer = el;
   try { el.focus({ preventScroll: true }); } catch { el.focus(); }
   setTimeout(dropPrimer, 1500); // kdyby se formulář neotevřel, pole nezůstane viset
+}
+// Spolehlivější cesta: formulář se vykreslí hned při klepnutí (ne až o okamžik později) a částka se zaměří
+// ještě v rámci toho klepnutí. Jen tak iPhone klávesnici opravdu vysune. Neviditelné pole výše zůstává jako pojistka.
+function openWithKeyboard(open) {
+  const prev = options.debounceRendering;
+  options.debounceRendering = (run) => run();
+  try { open(); } finally { options.debounceRendering = prev; }
+  const el = document.querySelector('.sheet input.amount') || document.querySelector('input.amount');
+  if (el) { try { el.focus({ preventScroll: true }); } catch { el.focus(); } }
+  if (document.activeElement !== el) primeKeyboard();
 }
 function dropPrimer() { if (primer) { primer.remove(); primer = null; } }
 
@@ -3427,7 +3437,7 @@ function App({ user, recovery }) {
             onBack=${() => setGid(null)}
             onEdit=${() => setSheet({ type: 'group', group })}
             onShare=${() => setSheet({ type: 'share' })}
-            onAdd=${() => { primeKeyboard(); setSheet({ type: 'entry' }); }}
+            onAdd=${() => openWithKeyboard(() => setSheet({ type: 'entry' }))}
             onEntry=${(entry) => setSheet({ type: 'entry', entry })}
             onSearch=${() => setSheet({ type: 'search' })}
             onDelete=${(entry) => deleteEntry(entry.id)}
@@ -3442,7 +3452,7 @@ function App({ user, recovery }) {
 <nav class="tabbar" aria-label="Hlavní nabídka">
         <button class=${!group && !sheet ? 'on' : ''} onClick=${() => { setSheet(null); setGid(null); }}><${Icon} name="home" /><span>Skupiny</span></button>
         <button class=${sheet?.type === 'search' ? 'on' : ''} onClick=${() => setSheet({ type: 'search', all: !group })}><${Icon} name="search" /><span>Hledat</span></button>
-        <button class="add" aria-label=${group ? 'Přidat platbu' : 'Nová skupina'} onClick=${() => { if (group) primeKeyboard(); setSheet(group ? { type: 'entry' } : { type: 'group' }); }}>
+        <button class="add" aria-label=${group ? 'Přidat platbu' : 'Nová skupina'} onClick=${() => (group ? openWithKeyboard(() => setSheet({ type: 'entry' })) : setSheet({ type: 'group' }))}>
           <span class="plus"><${Icon} name="plus" size=${26} /></span><span>${group ? 'Platba' : 'Skupina'}</span>${hx()}
         </button>
         <button class=${sheet?.type === 'alldebts' ? 'on' : ''} onClick=${() => setSheet({ type: 'alldebts' })}><${Icon} name="swap" /><span>Dluhy</span></button>
@@ -3473,7 +3483,7 @@ function App({ user, recovery }) {
         <//>`}
       ${sheet?.type === 'rec' && group && html`
         <${Sheet} title="Pravidelné výdaje" onClose=${close}>
-          <${RecSheet} group=${group} onAdd=${() => { primeKeyboard(); setSheet({ type: 'entry', repeat: 'month', back: 'rec' }); }} onRemove=${removeRec} />
+          <${RecSheet} group=${group} onAdd=${() => openWithKeyboard(() => setSheet({ type: 'entry', repeat: 'month', back: 'rec' }))} onRemove=${removeRec} />
         <//>`}
       ${sheet?.type === 'log' && group && html`
         <${Sheet} title="Historie úprav" onClose=${close}>
