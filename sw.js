@@ -4,7 +4,7 @@
 // Každá verze má vlastní, úplnou sadu souborů. Nová sada se nejdřív celá stáhne stranou a teprve pak se na ni
 // přepne ukazatel; otevřená aplikace dál dostává soubory ze sady, se kterou začala. Staré a nové soubory se tak
 // nikdy nesmíchají (smíchání znamenalo aplikaci, která po aktualizaci nenaběhla a zůstala prázdná obrazovka).
-const VERSION = 'vyrovnano-v40'; // jen značka nasazení; sady souborů mají vlastní jména níže
+const VERSION = 'vyrovnano-v41'; // jen značka nasazení; sady souborů mají vlastní jména níže
 const PREFIX = 'vyrovnano-sada-';
 const META = 'vyrovnano-meta';
 const ASSETS = [

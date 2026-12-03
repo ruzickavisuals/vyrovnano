@@ -968,5 +968,5 @@ button:disabled .hx { display: none; }
 #boot button { font: inherit; font-weight: 600; color: #0e1116; background: #5fd4c4; border: 0; border-radius: 12px; padding: 12px 22px; }
 /* Nová platba: okno vyjede zdola jako ostatní, jen ne až zpoza okraje, aby pole s částkou bylo hned vidět
    (kvůli klávesnici na iPhonu). Bez průhlednosti, ta při vysouvání klávesnice problikávala. */
-.kb-open .sheet { animation: kb-up 0.34s var(--ease) !important; }
+.sheet.kb { animation: kb-up 0.34s var(--ease) !important; }
 @keyframes kb-up { from { transform: translate3d(0, 45%, 0); } }

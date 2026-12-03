@@ -1333,7 +1333,7 @@ function Stats({ group }) {
 /* ---------- Formulář výdaje / převodu ---------- */
 
 // Číslo verze, které je vidět v záložce Účet. Zvyšuje se s každým nasazením spolu se značkou v sw.js.
-const APP_VERSION = 40;
+const APP_VERSION = 41;
 
 // iPhone otevře klávesnici jen přímo při klepnutí. Formulář se ale vykreslí až o chvilku později,
 // proto se při klepnutí na + zaměří neviditelné číselné pole a formulář si pak kurzor převezme do částky.
@@ -1354,12 +1354,14 @@ function primeKeyboard() {
 // ještě v rámci toho klepnutí. Jen tak iPhone klávesnici opravdu vysune. Neviditelné pole výše zůstává jako pojistka.
 function openWithKeyboard(open) {
   // Okno s formulářem tentokrát nevyjíždí zpoza okraje obrazovky: pole, které iPhone v tu chvíli nevidí, klávesnici nevysune.
-  document.body.classList.add('kb-open');
-  setTimeout(() => document.body.classList.remove('kb-open'), 600);
   const prev = options.debounceRendering;
   options.debounceRendering = (run) => run();
   try { open(); } finally { options.debounceRendering = prev; }
   const el = document.querySelector('.sheet input.amount') || document.querySelector('input.amount');
+  // Vlastní animace se oknu přidělí napořád. Dřív se po chvilce odebírala, tím se animace spustila podruhé
+  // (tentokrát zpoza okraje) a okno viditelně skočilo dvakrát.
+  const sheetEl = el && el.closest('.sheet');
+  if (sheetEl) sheetEl.classList.add('kb');
   if (el) { try { el.focus({ preventScroll: true }); } catch { el.focus(); } }
   // Na iPhonu prst ve skutečnosti klepne na neviditelný přepínač pro odezvu (hx). Ten si hned po našem klepnutí
   // vezme kurzor pro sebe, a klávesnice proto nevyjela. Jeho vlastní klepnutí přijde vzápětí, ještě v rámci
