@@ -1333,7 +1333,7 @@ function Stats({ group }) {
 /* ---------- Formulář výdaje / převodu ---------- */
 
 // Číslo verze, které je vidět v záložce Účet. Zvyšuje se s každým nasazením spolu se značkou v sw.js.
-const APP_VERSION = 39;
+const APP_VERSION = 40;
 
 // iPhone otevře klávesnici jen přímo při klepnutí. Formulář se ale vykreslí až o chvilku později,
 // proto se při klepnutí na + zaměří neviditelné číselné pole a formulář si pak kurzor převezme do částky.

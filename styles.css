@@ -966,5 +966,7 @@ button:disabled .hx { display: none; }
 /* Start aplikace: dokud nenaběhne, není obrazovka prázdná. */
 #boot { position: fixed; inset: 0; z-index: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 24px; text-align: center; color: #8b93a1; font-size: 15px; }
 #boot button { font: inherit; font-weight: 600; color: #0e1116; background: #5fd4c4; border: 0; border-radius: 12px; padding: 12px 22px; }
-.kb-open .sheet { animation: kb-up 0.3s var(--ease) !important; }
-@keyframes kb-up { from { transform: translate3d(0, 36px, 0); opacity: 0.4; } }
+/* Nová platba: okno vyjede zdola jako ostatní, jen ne až zpoza okraje, aby pole s částkou bylo hned vidět
+   (kvůli klávesnici na iPhonu). Bez průhlednosti, ta při vysouvání klávesnice problikávala. */
+.kb-open .sheet { animation: kb-up 0.34s var(--ease) !important; }
+@keyframes kb-up { from { transform: translate3d(0, 45%, 0); } }
