@@ -1332,7 +1332,30 @@ function Stats({ group }) {
 
 /* ---------- Formulář výdaje / převodu ---------- */
 
+// iPhone otevře klávesnici jen přímo při klepnutí. Formulář se ale vykreslí až o chvilku později,
+// proto se při klepnutí na + zaměří neviditelné číselné pole a formulář si pak kurzor převezme do částky.
+let primer = null;
+function primeKeyboard() {
+  dropPrimer();
+  const el = document.createElement('input');
+  el.setAttribute('inputmode', 'decimal');
+  el.setAttribute('aria-hidden', 'true');
+  el.tabIndex = -1;
+  el.style.cssText = 'position:fixed;left:0;bottom:0;width:1px;height:1px;opacity:0;font-size:16px;border:0;padding:0;pointer-events:none';
+  document.body.appendChild(el);
+  primer = el;
+  try { el.focus({ preventScroll: true }); } catch { el.focus(); }
+  setTimeout(dropPrimer, 1500); // kdyby se formulář neotevřel, pole nezůstane viset
+}
+function dropPrimer() { if (primer) { primer.remove(); primer = null; } }
+
 function EntryForm({ group, entry, repeat, onSave, onDelete }) {
+  const amountRef = useRef(null);
+  // Nový záznam: kurzor rovnou v částce, ať se nemusí klepat do pole.
+  useEffect(() => {
+    if (!entry && amountRef.current) { try { amountRef.current.focus({ preventScroll: true }); } catch { amountRef.current.focus(); } }
+    dropPrimer();
+  }, []);
   const [touch, clearDraft] = useDraft();
   // Opakování jde nastavit jen u nového záznamu: '' = jednorázově, jinak každý týden / měsíc.
   const [every, setEvery] = useState(repeat || '');
@@ -1437,7 +1460,7 @@ function EntryForm({ group, entry, repeat, onSave, onDelete }) {
       ${!entry && html`<${Seg} value=${kind} onChange=${setKind} options=${[['expense', 'Výdaj'], ['income', 'Příjem'], ['transfer', 'Převod']]} />`}
 
       <div class="amount-row">
-        <input class="amount" inputmode="decimal" placeholder="0" value=${amountStr} onInput=${onAmount(setAmountStr)} aria-label="Částka" />
+        <input class="amount" ref=${amountRef} inputmode="decimal" placeholder="0" value=${amountStr} onInput=${onAmount(setAmountStr)} aria-label="Částka" />
         <div class="cur-pick"><${Select} label="Měna" value=${currency} onChange=${pickCurrency}
           options=${[...new Set([group.currency, ...CURRENCIES])].map((c) => [c, c])} /></div>
       </div>
@@ -3404,7 +3427,7 @@ function App({ user, recovery }) {
             onBack=${() => setGid(null)}
             onEdit=${() => setSheet({ type: 'group', group })}
             onShare=${() => setSheet({ type: 'share' })}
-            onAdd=${() => setSheet({ type: 'entry' })}
+            onAdd=${() => { primeKeyboard(); setSheet({ type: 'entry' }); }}
             onEntry=${(entry) => setSheet({ type: 'entry', entry })}
             onSearch=${() => setSheet({ type: 'search' })}
             onDelete=${(entry) => deleteEntry(entry.id)}
@@ -3419,7 +3442,7 @@ function App({ user, recovery }) {
 <nav class="tabbar" aria-label="Hlavní nabídka">
         <button class=${!group && !sheet ? 'on' : ''} onClick=${() => { setSheet(null); setGid(null); }}><${Icon} name="home" /><span>Skupiny</span></button>
         <button class=${sheet?.type === 'search' ? 'on' : ''} onClick=${() => setSheet({ type: 'search', all: !group })}><${Icon} name="search" /><span>Hledat</span></button>
-        <button class="add" aria-label=${group ? 'Přidat platbu' : 'Nová skupina'} onClick=${() => setSheet(group ? { type: 'entry' } : { type: 'group' })}>
+        <button class="add" aria-label=${group ? 'Přidat platbu' : 'Nová skupina'} onClick=${() => { if (group) primeKeyboard(); setSheet(group ? { type: 'entry' } : { type: 'group' }); }}>
           <span class="plus"><${Icon} name="plus" size=${26} /></span><span>${group ? 'Platba' : 'Skupina'}</span>${hx()}
         </button>
         <button class=${sheet?.type === 'alldebts' ? 'on' : ''} onClick=${() => setSheet({ type: 'alldebts' })}><${Icon} name="swap" /><span>Dluhy</span></button>
@@ -3450,7 +3473,7 @@ function App({ user, recovery }) {
         <//>`}
       ${sheet?.type === 'rec' && group && html`
         <${Sheet} title="Pravidelné výdaje" onClose=${close}>
-          <${RecSheet} group=${group} onAdd=${() => setSheet({ type: 'entry', repeat: 'month', back: 'rec' })} onRemove=${removeRec} />
+          <${RecSheet} group=${group} onAdd=${() => { primeKeyboard(); setSheet({ type: 'entry', repeat: 'month', back: 'rec' }); }} onRemove=${removeRec} />
         <//>`}
       ${sheet?.type === 'log' && group && html`
         <${Sheet} title="Historie úprav" onClose=${close}>
