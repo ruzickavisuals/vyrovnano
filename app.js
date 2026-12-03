@@ -1332,6 +1332,9 @@ function Stats({ group }) {
 
 /* ---------- Formulář výdaje / převodu ---------- */
 
+// Číslo verze, které je vidět v záložce Účet. Zvyšuje se s každým nasazením spolu se značkou v sw.js.
+const APP_VERSION = 38;
+
 // iPhone otevře klávesnici jen přímo při klepnutí. Formulář se ale vykreslí až o chvilku později,
 // proto se při klepnutí na + zaměří neviditelné číselné pole a formulář si pak kurzor převezme do částky.
 let primer = null;
@@ -1350,6 +1353,9 @@ function primeKeyboard() {
 // Spolehlivější cesta: formulář se vykreslí hned při klepnutí (ne až o okamžik později) a částka se zaměří
 // ještě v rámci toho klepnutí. Jen tak iPhone klávesnici opravdu vysune. Neviditelné pole výše zůstává jako pojistka.
 function openWithKeyboard(open) {
+  // Okno s formulářem tentokrát nevyjíždí zpoza okraje obrazovky: pole, které iPhone v tu chvíli nevidí, klávesnici nevysune.
+  document.body.classList.add('kb-open');
+  setTimeout(() => document.body.classList.remove('kb-open'), 600);
   const prev = options.debounceRendering;
   options.debounceRendering = (run) => run();
   try { open(); } finally { options.debounceRendering = prev; }
@@ -2710,6 +2716,7 @@ function ProfileSheet({ focus, profile, user, admin, groupCount, onSave, onLogou
         <button class="btn wide" onClick=${onImport}>Importovat skupinu ze Settle Up</button>
       </section>
 
+      <p class="hint center app-version">Verze ${APP_VERSION}</p>
       ${user && html`
         <section class="card set-card">
           <h3>Odhlášení</h3>
@@ -3630,6 +3637,8 @@ function intro() {
 intro();
 
 render(html`<${Root} />`, document.getElementById('root'));
+// Start se povedl: pojistka v boot.js se vypne (jinak by po 12 vteřinách zkusila aplikaci načíst znovu).
+try { window.vyrovnanoBooted && window.vyrovnanoBooted(); } catch {}
 
 // Telefon: aplikace se nemá zvětšovat štípnutím ani dvojím klepnutím, stejně jako nativní.
 for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
