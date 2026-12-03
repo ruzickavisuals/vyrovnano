@@ -1333,7 +1333,7 @@ function Stats({ group }) {
 /* ---------- Formulář výdaje / převodu ---------- */
 
 // Číslo verze, které je vidět v záložce Účet. Zvyšuje se s každým nasazením spolu se značkou v sw.js.
-const APP_VERSION = 38;
+const APP_VERSION = 39;
 
 // iPhone otevře klávesnici jen přímo při klepnutí. Formulář se ale vykreslí až o chvilku později,
 // proto se při klepnutí na + zaměří neviditelné číselné pole a formulář si pak kurzor převezme do částky.
@@ -1361,6 +1361,14 @@ function openWithKeyboard(open) {
   try { open(); } finally { options.debounceRendering = prev; }
   const el = document.querySelector('.sheet input.amount') || document.querySelector('input.amount');
   if (el) { try { el.focus({ preventScroll: true }); } catch { el.focus(); } }
+  // Na iPhonu prst ve skutečnosti klepne na neviditelný přepínač pro odezvu (hx). Ten si hned po našem klepnutí
+  // vezme kurzor pro sebe, a klávesnice proto nevyjela. Jeho vlastní klepnutí přijde vzápětí, ještě v rámci
+  // stejného dotyku, takže v něm kurzor vrátíme do částky.
+  if (el) {
+    const again = () => { if (document.activeElement !== el && el.isConnected) { try { el.focus({ preventScroll: true }); } catch { el.focus(); } } };
+    document.addEventListener('click', again, { capture: true, once: true });
+    setTimeout(() => document.removeEventListener('click', again, true), 0);
+  }
   if (document.activeElement !== el) primeKeyboard();
 }
 function dropPrimer() { if (primer) { primer.remove(); primer = null; } }
@@ -3459,8 +3467,9 @@ function App({ user, recovery }) {
 <nav class="tabbar" aria-label="Hlavní nabídka">
         <button class=${!group && !sheet ? 'on' : ''} onClick=${() => { setSheet(null); setGid(null); }}><${Icon} name="home" /><span>Skupiny</span></button>
         <button class=${sheet?.type === 'search' ? 'on' : ''} onClick=${() => setSheet({ type: 'search', all: !group })}><${Icon} name="search" /><span>Hledat</span></button>
+        ${/* U nové platby tlačítko nemá přepínač pro odezvu (hx): bral si kurzor a iPhone pak nevysunul klávesnici. */ ''}
         <button class="add" aria-label=${group ? 'Přidat platbu' : 'Nová skupina'} onClick=${() => (group ? openWithKeyboard(() => setSheet({ type: 'entry' })) : setSheet({ type: 'group' }))}>
-          <span class="plus"><${Icon} name="plus" size=${26} /></span><span>${group ? 'Platba' : 'Skupina'}</span>${hx()}
+          <span class="plus"><${Icon} name="plus" size=${26} /></span><span>${group ? 'Platba' : 'Skupina'}</span>${!group && hx()}
         </button>
         <button class=${sheet?.type === 'alldebts' ? 'on' : ''} onClick=${() => setSheet({ type: 'alldebts' })}><${Icon} name="swap" /><span>Dluhy</span></button>
         <button class=${sheet?.type === 'profile' ? 'on' : ''} onClick=${() => setSheet({ type: 'profile' })}><${Icon} name="user" /><span>Účet</span></button>
