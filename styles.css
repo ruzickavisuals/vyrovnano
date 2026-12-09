@@ -1016,3 +1016,20 @@ input.mini.auto { color: var(--muted); }
 .rc-tip { text-align: center; font-size: 12px; color: #8b93a1; padding: 8px 0 calc(env(safe-area-inset-bottom) + 12px); }
 .ent-clip { font-size: 12px; opacity: 0.75; flex: none; }
 .rc-on .tabbar { display: none; }
+
+/* ---------- Správa kategorií ---------- */
+.kat-list { overflow: visible; }
+.kat-row { padding: 8px 10px 8px 4px; display: flex; flex-direction: column; gap: 6px; background: var(--card); position: relative; }
+.kat-row + .kat-row { border-top: 1px solid var(--line); }
+.kat-row .row { display: flex; align-items: center; gap: 8px; }
+.kat-row input.grow { min-width: 0; }
+.kat-row .iban { font-size: 14px; padding: 8px 12px !important; margin-left: 34px; width: calc(100% - 34px) !important; }
+.kat-row small { margin-left: 34px; }
+.kat-grip { width: 30px; height: 44px; flex: none; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; cursor: grab; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.kat-grip i { width: 4px; height: 4px; border-radius: 50%; background: var(--muted); display: block; }
+.kat-grip:active { cursor: grabbing; }
+.kat-more { font-weight: 700; color: var(--muted); }
+.kat-more.has { color: var(--accent); }
+.is-dragging .kat-row { transition: transform 0.24s var(--ease); }
+.is-dragging .kat-row.dragging { transition: none; z-index: 5; box-shadow: 0 14px 32px rgb(0 0 0 / 0.38); border-radius: 12px; border-top-color: transparent; }
+.kat-hidden { display: flex; flex-direction: column; gap: 8px; }

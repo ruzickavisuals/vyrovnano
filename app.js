@@ -1,6 +1,6 @@
 import { options, html, render, useState, useEffect, useLayoutEffect, useMemo, useRef } from './vendor/preact-htm.js';
 import {
-  CATS, cat, catOf, guessCategory, learnedCategory, registerCats, customCategory, applyCats, titleStarts, CURRENCIES, uid, today, fmt, parseAmount, groupAmount, groupExpr, hasOp, myImpact, allocate, baseAmount, shares,
+  CATS, cat, catOf, guessCategory, learnedCategory, registerCats, customCategory, applyCats, groupCats, catHidden, isBuiltin, setCatGroup, titleStarts, CURRENCIES, uid, today, fmt, parseAmount, groupAmount, groupExpr, hasOp, myImpact, allocate, baseAmount, shares,
   balances, settle, stats, debtMove, vocative, toIban, spayd, dateLabel, seed, nextDue, runRecurring,
 } from './logic.js';
 import {
@@ -1483,7 +1483,7 @@ function Receipts({ group, title, files, onChange, fresh }) {
 
 
 // Číslo verze, které je vidět v záložce Účet. Zvyšuje se s každým nasazením spolu se značkou v sw.js.
-const APP_VERSION = 45;
+const APP_VERSION = 46;
 
 // iPhone otevře klávesnici jen přímo při klepnutí. Formulář se ale vykreslí až o chvilku později,
 // proto se při klepnutí na + zaměří neviditelné číselné pole a formulář si pak kurzor převezme do částky.
@@ -1580,7 +1580,7 @@ function EntryForm({ group, entry, repeat, onSave, onDelete }) {
     }
     setTitle(v);
     const g = customCategory(group, v) || learnedCategory(group.entries, v) || guessCategory(v);
-    if (!catTouched) setCategory(g); // co nepoznáme, jde do Ostatní
+    if (!catTouched) setCategory(catHidden(group, g) ? 'other' : g); // co nepoznáme (nebo skupina skryla), jde do Ostatní
   }
   const amount = parseAmount(amountStr);
   const rate = currency === group.currency ? 1 : parseFloat(rateStr.replace(',', '.')) || 0;
@@ -1717,7 +1717,7 @@ function EntryForm({ group, entry, repeat, onSave, onDelete }) {
                 }}><span>${s.e}</span><span>${s.label}</span></button>`)}
           </div>`}
         <div class="chips">
-          ${[...(group.cats || []), ...CATS].map((c) => html`
+          ${(() => { const list = groupCats(group); return list.some((c) => c.id === category) ? list : [...list, cat(category)]; })().map((c) => html`
             <button type="button" class=${'chip' + (c.id === category ? ' on' : '')} onClick=${() => { setCategory(c.id); setCatTouched(true); }}><span>${c.e}</span><span>${c.n}</span></button>
           `)}
         </div>
@@ -1795,14 +1795,164 @@ function EntryForm({ group, entry, repeat, onSave, onDelete }) {
   `;
 }
 
+/* ---------- Správa kategorií skupiny ---------- */
+// Z řádků editoru udělá to, co se ukládá do skupiny: vlastní kategorie (cats) a úpravy (catx).
+function catsOut(rows, sort) {
+  const keys = (c) => c.ks.split(',').map((x) => x.trim()).filter(Boolean).slice(0, 20);
+  const live = rows.filter((c) => c.builtin || c.n.trim());
+  const custom = live.filter((c) => !c.builtin).slice(0, 30)
+    .map((c) => ({ id: c.id, e: (c.e || '').trim() || '🏷️', n: c.n.trim().slice(0, 30), k: keys(c) }));
+  const b = {};
+  for (const c of live.filter((x) => x.builtin)) {
+    const base = CATS.find((x) => x.id === c.id);
+    const e = (c.e || '').trim(), n = c.n.trim().slice(0, 30), k = keys(c);
+    const one = {};
+    if (e && e !== base.e) one.e = e;
+    if (n && n !== base.n) one.n = n;
+    if (k.length) one.k = k;
+    if (c.h && c.id !== 'other') one.h = true;
+    if (Object.keys(one).length) b[c.id] = one;
+  }
+  const order = live.map((c) => c.id);
+  const plain = [...custom.map((c) => c.id), ...CATS.map((c) => c.id)];
+  const o = order.join() === plain.join() ? undefined : order;
+  const s = sort === 'abc' || sort === 'pop' ? sort : undefined;
+  const catx = o || s || Object.keys(b).length ? { o, s, b: Object.keys(b).length ? b : undefined } : undefined;
+  return { cats: custom, catx };
+}
+function CatManager({ group, cats, setCats, sort, setSort }) {
+  const [open, setOpen] = useState(null); // řádek s rozbalenými klíčovými slovy
+  const listRef = useRef();
+  const drag = useRef(null);
+  const upd = (id, patch) => setCats(cats.map((c) => (c.id === id ? { ...c, ...patch } : c)));
+  const count = useMemo(() => {
+    const n = {};
+    for (const e of group.entries) if (e.kind !== 'transfer') { const c = catOf(e); n[c] = (n[c] || 0) + 1; }
+    return n;
+  }, [group]);
+  const shown = cats.filter((c) => !c.h);
+  const hidden = cats.filter((c) => c.h);
+  const view = sort === 'abc' ? [...shown].sort((a, b) => a.n.localeCompare(b.n, 'cs', { sensitivity: 'base' }))
+    : sort === 'pop' ? shown.map((c, i) => [c, i]).sort((a, b) => (count[b[0].id] || 0) - (count[a[0].id] || 0) || a[1] - b[1]).map((p) => p[0])
+    : shown;
+  // Přetažení: pořadí, které je zrovna vidět, se stane vlastním pořadím.
+  const reorder = (from, to) => {
+    const next = [...view];
+    next.splice(to, 0, next.splice(from, 1)[0]);
+    setSort('manual');
+    setCats([...next, ...hidden]);
+  };
+  function remove(c) {
+    if (c.builtin) upd(c.id, { h: true });
+    else setCats(cats.filter((x) => x.id !== c.id));
+    setOpen(null);
+  }
+  const place = (clientY) => {
+    const d = drag.current;
+    if (!d) return;
+    d.lastY = clientY;
+    const dy = clientY - d.startY + (d.scroller ? d.scroller.scrollTop - d.scroll0 : 0);
+    d.rows[d.from].style.transform = `translate3d(0,${dy}px,0)`;
+    const to = Math.max(0, Math.min(d.rows.length - 1, Math.round(d.from + dy / d.h)));
+    if (to === d.to) return;
+    d.to = to;
+    haptic();
+    d.rows.forEach((row, i) => {
+      if (i === d.from) return;
+      const shift = to > d.from ? (i > d.from && i <= to ? -d.h : 0) : (i < d.from && i >= to ? d.h : 0);
+      row.style.transform = shift ? `translate3d(0,${shift}px,0)` : '';
+    });
+  };
+  const down = (e, index) => {
+    if (e.button > 0 || view.length < 2) return;
+    if (open) return setOpen(null); // rozbalený řádek má jinou výšku; nejdřív se zavře
+    e.preventDefault();
+    const rows = [...listRef.current.querySelectorAll('.kat-row')];
+    const h = rows[1].offsetTop - rows[0].offsetTop;
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
+    const scroller = listRef.current.closest('.sheet-body');
+    drag.current = { from: index, to: index, startY: e.clientY, lastY: e.clientY, h, rows, scroller, scroll0: scroller ? scroller.scrollTop : 0 };
+    listRef.current.classList.add('is-dragging');
+    rows[index].classList.add('dragging');
+    haptic();
+    // U okraje obrazovky se seznam sám posouvá, aby šlo táhnout i přes celý dlouhý seznam.
+    drag.current.timer = setInterval(() => {
+      const d = drag.current;
+      if (!d || !d.scroller) return;
+      const r = d.scroller.getBoundingClientRect();
+      const step = d.lastY < r.top + 70 ? -9 : d.lastY > r.bottom - 150 ? 9 : 0;
+      if (step) { d.scroller.scrollTop += step; place(d.lastY); }
+    }, 16);
+  };
+  const move = (e) => { if (drag.current) { e.preventDefault(); place(e.clientY); } };
+  const finish = (commit) => {
+    const d = drag.current;
+    if (!d) return;
+    drag.current = null;
+    clearInterval(d.timer);
+    const row = d.rows[d.from];
+    row.style.transition = `transform 0.2s ${EASE}`;
+    row.style.transform = `translate3d(0,${(commit ? d.to - d.from : 0) * d.h}px,0)`;
+    setTimeout(() => {
+      listRef.current?.classList.remove('is-dragging');
+      d.rows.forEach((r) => { r.style.transform = ''; r.style.transition = ''; r.classList.remove('dragging'); });
+      if (commit && d.to !== d.from) reorder(d.from, d.to);
+    }, 200);
+  };
+  useEffect(() => {
+    // Při tažení nesmí seznam rolovat prstem.
+    const el = listRef.current;
+    const stop = (e) => { if (drag.current) e.preventDefault(); };
+    el.addEventListener('touchmove', stop, { passive: false });
+    return () => { el.removeEventListener('touchmove', stop); if (drag.current) clearInterval(drag.current.timer); };
+  }, []);
+  return html`
+    <div class="field">
+      <span>Kategorie</span>
+      <${Seg} value=${sort} onChange=${setSort} options=${[['manual', 'Vlastní pořadí'], ['abc', 'Abeceda'], ['pop', 'Oblíbenost']]} />
+      <div class="card list kat-list" ref=${listRef}>
+        ${view.map((c, i) => html`
+          <div class="kat-row" key=${c.id}>
+            <div class="row">
+              <button type="button" class="kat-grip" aria-label="Přesunout tažením" title="Přesunout tažením"
+                onPointerDown=${(e) => down(e, i)} onPointerMove=${move} onPointerUp=${() => finish(true)} onPointerCancel=${() => finish(false)}>
+                <i></i><i></i><i></i>
+              </button>
+              <input class="cat-emoji" maxlength="8" aria-label="Ikona" value=${c.e} onInput=${(e) => upd(c.id, { e: e.target.value })} />
+              <input class="grow" placeholder="Název kategorie" maxlength="30" value=${c.n} onInput=${(e) => upd(c.id, { n: e.target.value })} />
+              <button type="button" class=${'icon-btn kat-more' + (c.ks.trim() ? ' has' : '')} title="Klíčová slova" aria-label="Klíčová slova" aria-expanded=${open === c.id}
+                onClick=${() => setOpen(open === c.id ? null : c.id)}>#</button>
+              ${c.id !== 'other' && html`<button type="button" class="icon-btn" title=${c.builtin ? 'Skrýt kategorii' : 'Odebrat kategorii'} aria-label=${c.builtin ? 'Skrýt kategorii' : 'Odebrat kategorii'}
+                onClick=${() => remove(c)}><${Icon} name="close" size=${16} /></button>`}
+            </div>
+            ${open === c.id && html`
+              <input class="iban" maxlength="300" placeholder="Klíčová slova oddělená čárkou, např. tisk, fotky" value=${c.ks}
+                onInput=${(e) => upd(c.id, { ks: e.target.value })} />
+              <small class="muted">${count[c.id] ? `${count[c.id]}× použito. ` : ''}Platba, jejíž název obsahuje některé slovo, se sem zařadí sama.</small>`}
+          </div>`)}
+      </div>
+      <button type="button" class="btn wide" onClick=${() => { const id = 'k' + uid(); setCats([{ id, e: '🏷️', n: '', ks: '', h: false, builtin: false }, ...cats]); setSort('manual'); setOpen(null); }}>+ Přidat kategorii</button>
+      ${hidden.length > 0 && html`
+        <div class="kat-hidden">
+          <small class="muted">Skryté kategorie (klepnutím vrátíš):</small>
+          <div class="chips">
+            ${hidden.map((c) => html`<button type="button" class="chip" key=${c.id} onClick=${() => upd(c.id, { h: false })}><span>${c.e}</span><span>${c.n}</span></button>`)}
+          </div>
+        </div>`}
+      <small class="muted">Tažením za tři tečky změníš pořadí. Ikonu i název přepíšeš přímo v řádku, # otevře klíčová slova. Skrytá kategorie se přestane nabízet; platby, které ji už mají, si ji nechají. Po uložení se podle klíčových slov přeřadí i starší platby.</small>
+    </div>`;
+}
+
 /* ---------- Formulář skupiny ---------- */
 
 function GroupForm({ group, profile, userId, admin, deleteLabel, onSave, onDelete, onBackups, onWho, onRec }) {
   const [touch, clearDraft] = useDraft();
   const [ends, setEnds] = useState(group?.ends || '');
   // Vlastní kategorie: klíčová slova se píšou jako text oddělený čárkami.
-  const [cats, setCats] = useState(() => (group?.cats || []).map((c) => ({ ...c, ks: (c.k || []).join(', ') })));
-  const updCat = (id, patch) => setCats((cs) => cs.map((c) => (c.id === id ? { ...c, ...patch } : c)));
+  // Kategorie skupiny (vlastní i vestavěné) v ručně nastaveném pořadí; klíčová slova se píšou jako text oddělený čárkami.
+  const [cats, setCats] = useState(() => groupCats(group ? { ...group, catx: { ...(group.catx || {}), s: undefined } } : null, true)
+    .map((c) => ({ id: c.id, e: c.e, n: c.n, ks: (c.k || []).join(', '), h: !!c.h, builtin: !!c.builtin })));
+  const [catSort, setCatSort] = useState(group?.catx?.s || 'manual');
   const [name, setName] = useState(group?.name || '');
   const [emoji, setEmoji] = useState(group?.emoji || '👥');
   const [color, setColor] = useState(group?.color || 'teal');
@@ -1826,8 +1976,7 @@ function GroupForm({ group, profile, userId, admin, deleteLabel, onSave, onDelet
       ...(group || {}), id: group?.id || uid(), entries: group?.entries || [],
       name: name.trim(), emoji, color, currency, members: ms, me: ms.some((m) => m.id === me) ? me : ms[0].id,
       ends: ends || undefined,
-      cats: cats.filter((c) => c.n.trim()).map((c) => ({ id: c.id, e: (c.e || '').trim() || '🏷️', n: c.n.trim().slice(0, 30),
-        k: c.ks.split(',').map((x) => x.trim()).filter(Boolean).slice(0, 20) })),
+      ...catsOut(cats, catSort),
     });
   }
 
@@ -1866,24 +2015,7 @@ function GroupForm({ group, profile, userId, admin, deleteLabel, onSave, onDelet
         <small class="muted">${ends ? 'Den po konci přijde všem členům notifikace s vyúčtováním: kdo komu kolik dluží.' : 'Hodí se pro jednorázové akce. U běžné domácnosti nech vypnuté.'}</small>
       </div>
 
-      ${group && html`
-        <div class="field">
-          <span>Vlastní kategorie</span>
-          ${cats.length > 0 && html`
-            <div class="card list">
-              ${cats.map((c) => html`
-                <div class="member" key=${c.id}>
-                  <div class="row">
-                    <input class="cat-emoji" maxlength="8" aria-label="Ikona" value=${c.e} onInput=${(e) => updCat(c.id, { e: e.target.value })} />
-                    <input class="grow" placeholder="Název, např. Tisk fotek" maxlength="30" value=${c.n} onInput=${(e) => updCat(c.id, { n: e.target.value })} />
-                    <button type="button" class="icon-btn" title="Odebrat kategorii" onClick=${() => setCats((cs) => cs.filter((x) => x.id !== c.id))}><${Icon} name="close" size=${16} /></button>
-                  </div>
-                  <input class="iban" maxlength="300" placeholder="Klíčová slova oddělená čárkou, např. tisk, fotky" value=${c.ks} onInput=${(e) => updCat(c.id, { ks: e.target.value })} />
-                </div>`)}
-            </div>`}
-          <button type="button" class="btn wide" onClick=${() => setCats((cs) => [...cs, { id: 'k' + uid(), e: '🏷️', n: '', ks: '' }])}>+ Přidat kategorii</button>
-          <small class="muted">Záznam, jehož název obsahuje klíčové slovo, se do kategorie zařadí sám. Po uložení se podle slov přeřadí i starší záznamy.</small>
-        </div>`}
+      ${group && html`<${CatManager} group=${group} cats=${cats} setCats=${(v) => { setCats(v); touch(); }} sort=${catSort} setSort=${(v) => { setCatSort(v); touch(); }} />`}
 
       <div class="field"><span>Členové</span></div>
       <div class="card list">
@@ -3062,6 +3194,7 @@ function App({ user, recovery }) {
 
   registerCats(groups);
   const group = groups.find((g) => g.id === gid);
+  setCatGroup(group); // ikony a názvy kategorií podle právě otevřené skupiny
   // Záznam otevřený z okna „Všechny záznamy“ se po zavření vrací zpět do něj (sheet.back).
   // Samotné okno se záznamy zůstává otevřené i po smazání řádku přímo v něm.
   const close = async () => {
@@ -3313,14 +3446,15 @@ function App({ user, recovery }) {
       }
       for (const m of before.members) if (!now.has(m.id)) ch.push(`odebrán člen ${m.name}`);
       if (before.emoji !== out.emoji || before.color !== out.color) ch.push('vzhled skupiny');
-      if (JSON.stringify(before.cats || []) !== JSON.stringify(out.cats || [])) {
+      if (JSON.stringify([before.cats || [], before.catx || null]) !== JSON.stringify([out.cats || [], out.catx || null])) {
         const applied = applyCats(out);
         const moved = applied.moved || 0;
         out = { ...applied };
         delete out.moved;
-        ch.push(`vlastní kategorie${moved ? ` (zpětně zařazeno ${plural(moved, 'záznam', 'záznamy', 'záznamů')})` : ''}`);
+        ch.push(`kategorie${moved ? ` (zpětně zařazeno ${plural(moved, 'záznam', 'záznamy', 'záznamů')})` : ''}`);
       }
       if (!out.cats?.length) delete out.cats;
+      if (!out.catx) delete out.catx;
       if ((before.ends || '') !== (out.ends || '')) ch.push(out.ends ? `konec akce ${dateLabel(out.ends)}` : 'zrušen konec akce');
       if (ch.length) out = logged(out, 'group', `upravena skupina: ${ch.join(', ')}`);
     }

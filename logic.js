@@ -78,14 +78,42 @@ export function registerCats(groups) {
   custom.clear();
   for (const g of groups) for (const c of g.cats || []) custom.set(c.id, c);
 }
-export const cat = (id) => custom.get(id) || CATS.find((c) => c.id === id) || CATS[CATS.length - 1];
+// Úpravy kategorií ve skupině (catx): { o: pořadí id, s: řazení 'manual' | 'abc' | 'pop',
+// b: { id vestavěné kategorie: { e: ikona, n: název, k: klíčová slova, h: skrytá } } }.
+// Ikona a název se berou podle skupiny, která je právě otevřená (nastavuje aplikace); mimo skupinu platí výchozí.
+let activeX = null;
+export function setCatGroup(group) { activeX = group?.catx?.b || null; }
+const BASE = new Map(CATS.map((c) => [c.id, c]));
+export const isBuiltin = (id) => BASE.has(id);
+const withOver = (c, o) => (o && (o.e || o.n) ? { ...c, e: o.e || c.e, n: o.n || c.n } : c);
+export const cat = (id) => custom.get(id) || withOver(BASE.get(id) || CATS[CATS.length - 1], activeX?.[BASE.has(id) ? id : 'other']);
+// Všechny kategorie skupiny v pořadí, jaké si skupina nastavila. Skryté jen na vyžádání; „Ostatní“ skrýt nejde.
+export function groupCats(group, hidden = false) {
+  const x = group?.catx || {};
+  const b = x.b || {};
+  let list = [...(group?.cats || []).map((c) => ({ id: c.id, e: c.e, n: c.n, k: c.k || [] })),
+    ...CATS.map((c) => ({ ...withOver(c, b[c.id]), k: b[c.id]?.k || [], h: c.id !== 'other' && !!b[c.id]?.h, builtin: true }))];
+  if (x.s === 'abc') list.sort((p, q) => p.n.localeCompare(q.n, 'cs', { sensitivity: 'base' }));
+  else if (x.s === 'pop') {
+    const n = {};
+    for (const e of group.entries || []) if (e.kind !== 'transfer') { const c = catOf(e); n[c] = (n[c] || 0) + 1; }
+    list = list.map((c, i) => [c, i]).sort((p, q) => (n[q[0].id] || 0) - (n[p[0].id] || 0) || p[1] - q[1]).map((p) => p[0]);
+  } else if (Array.isArray(x.o) && x.o.length) {
+    const at = new Map(x.o.map((id, i) => [id, i]));
+    list = list.map((c, i) => [c, i]).sort((p, q) => (at.has(p[0].id) ? at.get(p[0].id) : 1000 + p[1]) - (at.has(q[0].id) ? at.get(q[0].id) : 1000 + q[1])).map((p) => p[0]);
+  }
+  return hidden ? list : list.filter((c) => !c.h);
+}
+export const catHidden = (group, id) => id !== 'other' && !!group?.catx?.b?.[id]?.h;
 const fold = (text) => String(text || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
 // Kategorie podle klíčových slov skupiny: slovo musí v názvu začínat (stačí začátek slova, takže „balíček“ najde i „balíčky“);
 // krátká slova do tří písmen (třeba „FA“) musí sedět celá. „^slovo“ = jen na začátku názvu.
 export function customCategory(group, text) {
   const t = fold(text);
   if (!t) return '';
-  for (const c of group?.cats || []) {
+  // Vlastní kategorie mají přednost, pak klíčová slova, která si skupina přidala k vestavěným kategoriím.
+  const extra = Object.entries(group?.catx?.b || {}).filter(([id, o]) => BASE.has(id) && !o.h && o.k?.length).map(([id, o]) => ({ id, k: o.k }));
+  for (const c of [...(group?.cats || []), ...extra]) {
     for (const raw of c.k || []) {
       const k = fold(raw);
       if (!k) continue;

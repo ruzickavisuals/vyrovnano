@@ -32,6 +32,8 @@ export const shared = (g) => ({
   entries: g.entries, dead: g.dead || {}, mu: g.mu || 0, log: g.log || [],
   // Pravidelné výdaje a datum konce akce (jen když jsou nastavené, aby se starší skupiny zbytečně neměnily).
   rec: g.rec?.length ? g.rec : undefined, ends: g.ends || undefined, cats: g.cats?.length ? g.cats : undefined,
+  // úpravy kategorií (pořadí, přejmenování, ikony, skrytí); jen když jsou nastavené
+  catx: g.catx || undefined,
 });
 
 // Stabilní textová podoba pro porovnání (databáze si pořadí klíčů přeskládá).
@@ -83,8 +85,9 @@ export function merge(a, b) {
   const rec = meta.rec?.length ? meta.rec : same ? other.rec : undefined;
   const ends = meta.ends || (same ? other.ends : undefined);
   const cats = meta.cats?.length ? meta.cats : same ? other.cats : undefined;
+  const catx = meta.catx || (same ? other.catx : undefined);
   return { name: meta.name, emoji: meta.emoji, color: meta.color, currency: meta.currency, members, entries, dead, mu: meta.mu || 0,
-    log: mergeLog(a.log, b.log), rec: rec?.length ? rec : undefined, ends: ends || undefined, cats: cats?.length ? cats : undefined };
+    log: mergeLog(a.log, b.log), rec: rec?.length ? rec : undefined, ends: ends || undefined, cats: cats?.length ? cats : undefined, catx: catx || undefined };
 }
 
 // Data ze serveru mohl upravit kterýkoli člen skupiny, proto jim nevěříme naslepo:
@@ -229,6 +232,21 @@ export function sanitize(d) {
     .filter((c) => c && okId(c.id) && c.id.length <= 20 && str(c.n, 30).trim())
     .map((c) => ({ id: c.id, e: str(c.e, 16) || '🏷️', n: str(c.n, 30).trim(),
       k: (Array.isArray(c.k) ? c.k : []).slice(0, 20).map((x) => str(x, 40).trim()).filter(Boolean) }));
+  // Úpravy kategorií: pořadí, způsob řazení a změny vestavěných kategorií (ikona, název, klíčová slova, skrytí).
+  let catx;
+  if (d.catx && typeof d.catx === 'object') {
+    const o = (Array.isArray(d.catx.o) ? d.catx.o : []).filter((id) => okId(id) && id.length <= 20).slice(0, 60);
+    const b = {};
+    for (const [id, v] of Object.entries(d.catx.b && typeof d.catx.b === 'object' ? d.catx.b : {}).slice(0, 30)) {
+      if (!okId(id) || id.length > 20 || !v || typeof v !== 'object') continue;
+      const one = { e: str(v.e, 16) || undefined, n: str(v.n, 30).trim() || undefined, h: v.h === true ? true : undefined,
+        k: (Array.isArray(v.k) ? v.k : []).slice(0, 20).map((x) => str(x, 40).trim()).filter(Boolean) };
+      if (!one.k.length) delete one.k;
+      if (one.e || one.n || one.h || one.k) b[id] = one;
+    }
+    const sMode = ['abc', 'pop'].includes(d.catx.s) ? d.catx.s : undefined;
+    if (o.length || sMode || Object.keys(b).length) catx = { o: o.length ? o : undefined, s: sMode, b: Object.keys(b).length ? b : undefined };
+  }
   const dead = {};
   if (d.dead && typeof d.dead === 'object') {
     for (const [k, v] of Object.entries(d.dead).slice(0, 5000)) if (okId(k) && Number.isFinite(v)) dead[k] = v;
@@ -241,7 +259,7 @@ export function sanitize(d) {
     .sort(logOrder).slice(-LOG_MAX);
   return { name: str(d.name, 80) || 'Skupina', emoji: str(d.emoji, 16) || '👥',
     color: GROUP_COLORS.includes(d.color) ? d.color : undefined, currency: cur(d.currency), members, entries, dead, mu: num(d.mu), log,
-    rec: rec.length ? rec : undefined, ends: isDate(d.ends) ? d.ends : undefined, cats: cats.length ? cats : undefined };
+    rec: rec.length ? rec : undefined, ends: isDate(d.ends) ? d.ends : undefined, cats: cats.length ? cats : undefined, catx };
 }
 
 // Otisk sdílené části skupiny – podle něj poznáme, jestli je co synchronizovat.
