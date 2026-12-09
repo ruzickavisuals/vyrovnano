@@ -988,7 +988,7 @@ input.mini.auto { color: var(--muted); }
 @media (max-width: 899px) {
   /* Na telefonu sedí těsně nad spodní lištou s pluskem. */
   /* Okno má dole odsazení pro lištu (116 px), připnutí se počítá od něj: −10 px = těsně nad pluskem. */
-  .form-pin { bottom: -10px; }
+  .form-pin { bottom: var(--pin, -10px); }
 }
 
 /* ---------- Účtenky u platby ---------- */

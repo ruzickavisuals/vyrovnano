@@ -1483,11 +1483,31 @@ function Receipts({ group, title, files, onChange, fresh }) {
 
 
 // Číslo verze, které je vidět v záložce Účet. Zvyšuje se s každým nasazením spolu se značkou v sw.js.
-const APP_VERSION = 46;
+const APP_VERSION = 47;
 
 // iPhone otevře klávesnici jen přímo při klepnutí. Formulář se ale vykreslí až o chvilku později,
 // proto se při klepnutí na + zaměří neviditelné číselné pole a formulář si pak kurzor převezme do částky.
 let primer = null;
+// Klávesnice na telefonu překryje spodek okna. Připnuté tlačítko formuláře proto podle skutečné polohy
+// posuneme těsně nad ni (proměnná --pin); bez klávesnice platí výchozí místo nad spodní lištou.
+if (window.visualViewport) {
+  const vv = window.visualViewport;
+  let full = 0, wide = 0;
+  const place = () => {
+    if (vv.width !== wide) { wide = vv.width; full = 0; }
+    full = Math.max(full, vv.height, document.documentElement.clientHeight);
+    const root = document.documentElement.style;
+    const pin = document.querySelector('.sheet .form-pin');
+    if (full - vv.height - vv.offsetTop < 80 || !pin) return root.removeProperty('--pin');
+    const now = parseFloat(getComputedStyle(pin).bottom) || 0;
+    const want = vv.offsetTop + vv.height - 8; // spodní hrana tlačítka kousek nad klávesnicí
+    root.setProperty('--pin', Math.max(-10, Math.round(now + pin.getBoundingClientRect().bottom - want)) + 'px');
+  };
+  const kb = () => { place(); requestAnimationFrame(place); setTimeout(place, 350); };
+  vv.addEventListener('resize', kb);
+  vv.addEventListener('scroll', kb);
+  document.addEventListener('focusin', kb);
+}
 function primeKeyboard() {
   dropPrimer();
   const el = document.createElement('input');
