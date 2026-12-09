@@ -98,6 +98,78 @@ const GROUP_COLORS = ['teal', 'blue', 'indigo', 'violet', 'pink', 'red', 'orange
 const okAvatar = (v) =>
   typeof v === 'string' && v.length < 60000 && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(v) ? v : undefined;
 
+/* ---------- Účtenky a faktury u plateb ---------- */
+// Soubory leží v soukromém úložišti na cestě <id skupiny>/<náhodné jméno>.<přípona>; server je vydá jen členům skupiny.
+// V záznamu platby je jen odkaz: { p: cesta, t: typ, s: velikost v bajtech }.
+export const RECEIPT_MAX = 4;
+const RECEIPT_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'application/pdf': 'pdf' };
+const RECEIPT_PATH = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/[a-z0-9]{8,32}\.(jpg|png|webp|pdf)$/;
+function okFiles(list) {
+  if (!Array.isArray(list)) return undefined;
+  const out = list.filter((f) => f && typeof f.p === 'string' && RECEIPT_PATH.test(f.p) && RECEIPT_TYPES[f.t])
+    .slice(0, RECEIPT_MAX).map((f) => ({ p: f.p, t: f.t, s: Math.max(0, Math.round(Number(f.s) || 0)) }));
+  return out.length ? out : undefined;
+}
+const storageUrl = (rest) => `${SUPABASE_URL.replace(/\/$/, '')}/storage/v1/object/${rest}`;
+async function storageHeaders(extra = {}) {
+  const token = await accessToken();
+  if (!token) throw new Error('Nepřihlášen');
+  return { apikey: SUPABASE_KEY, Authorization: `Bearer ${token}`, ...extra };
+}
+// Fotku zmenší (delší strana nejvýš 2000 px) a uloží jako JPEG, aby účtenka zůstala čitelná a nezabírala megabajty.
+async function shrinkImage(file) {
+  const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
+  let q = 0.82, side = 2000, blob = null;
+  for (let i = 0; i < 4; i++) {
+    const k = Math.min(1, side / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(bmp.width * k));
+    c.height = Math.max(1, Math.round(bmp.height * k));
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.drawImage(bmp, 0, 0, c.width, c.height);
+    blob = await new Promise((res) => c.toBlob(res, 'image/jpeg', q));
+    if (!blob) throw new Error('Obrázek se nepodařilo zpracovat');
+    if (blob.size <= 700000) break;
+    q -= 0.1; side = Math.round(side * 0.85);
+  }
+  bmp.close?.();
+  return blob;
+}
+// Nahraje účtenku ke skupině a vrátí odkaz do záznamu platby.
+export async function uploadReceipt(groupId, file) {
+  let body = file, type = file.type;
+  if (type.startsWith('image/')) { body = await shrinkImage(file); type = 'image/jpeg'; }
+  else if (type !== 'application/pdf') throw new Error('Jde přiložit jen fotka nebo PDF');
+  if (body.size > 6 * 1024 * 1024) throw new Error('Soubor je větší než 6 MB');
+  const name = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(36).padStart(2, '0')).join('').slice(0, 20);
+  const p = `${groupId}/${name}.${RECEIPT_TYPES[type]}`;
+  const res = await fetch(storageUrl(`uctenky/${p}`), { method: 'POST', headers: await storageHeaders({ 'Content-Type': type, 'x-upsert': 'false' }), body });
+  if (!res.ok) throw new Error(res.status === 404 || res.status === 400 ? 'Úložiště účtenek není dostupné' : res.status === 403 || res.status === 401 ? 'K této skupině nemáš přístup' : `Nahrání se nepovedlo (${res.status})`);
+  return { p, t: type, s: body.size };
+}
+// Stáhne účtenku (jen pro člena skupiny). Vrací Blob.
+const receiptCache = new Map();
+export async function receiptBlob(f) {
+  if (receiptCache.has(f.p)) return receiptCache.get(f.p);
+  const res = await fetch(storageUrl(`authenticated/uctenky/${f.p}`), { headers: await storageHeaders() });
+  if (!res.ok) throw new Error(res.status === 404 || res.status === 400 ? 'Soubor už neexistuje' : `Soubor se nepodařilo načíst (${res.status})`);
+  const blob = new Blob([await res.arrayBuffer()], { type: f.t });
+  if (receiptCache.size > 30) receiptCache.delete(receiptCache.keys().next().value);
+  receiptCache.set(f.p, blob);
+  return blob;
+}
+export function rememberReceipt(f, blob) { receiptCache.set(f.p, blob); }
+// Smaže soubory z úložiště. Když se to nepovede (třeba bez připojení), nic se neděje: v záznamu už na ně odkaz není.
+export async function deleteReceipts(files) {
+  const prefixes = (files || []).map((f) => f.p).filter((p) => RECEIPT_PATH.test(p));
+  if (!prefixes.length) return;
+  try {
+    await fetch(storageUrl('uctenky'), { method: 'DELETE', headers: await storageHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify({ prefixes }) });
+  } catch {}
+}
+
 export function sanitize(d) {
   if (!d || typeof d !== 'object' || !Array.isArray(d.members) || !Array.isArray(d.entries)) {
     throw new Error('Poškozená data skupiny');
@@ -131,6 +203,8 @@ export function sanitize(d) {
       mvd: e.mvd === 'out' || e.mvd === 'in' ? e.mvd : undefined,
       // záznam vytvořený automaticky z pravidelného výdaje
       rid: okId(e.rid) ? e.rid : undefined,
+      // přiložené účtenky a faktury (jen odkazy na soubory v úložišti)
+      files: okFiles(e.files),
     }));
   const isDate = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
   const rec = (Array.isArray(d.rec) ? d.rec : []).slice(0, 50)
