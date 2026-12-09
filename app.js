@@ -1483,7 +1483,7 @@ function Receipts({ group, title, files, onChange, fresh }) {
 
 
 // Číslo verze, které je vidět v záložce Účet. Zvyšuje se s každým nasazením spolu se značkou v sw.js.
-const APP_VERSION = 47;
+const APP_VERSION = 48;
 
 // iPhone otevře klávesnici jen přímo při klepnutí. Formulář se ale vykreslí až o chvilku později,
 // proto se při klepnutí na + zaměří neviditelné číselné pole a formulář si pak kurzor převezme do částky.
@@ -1785,8 +1785,9 @@ function EntryForm({ group, entry, repeat, onSave, onDelete }) {
                 </span>`}
               ${mode === 'exact' && html`
                 <span class="grow who"><${Avatar} m=${m} size=${26} />${m.name}</span>
-                <input class=${'mini' + (autoIds.includes(m.id) ? ' auto' : '')} data-calc inputmode="decimal" placeholder="0"
-                  value=${autoIds.includes(m.id) ? (autoShare[m.id] ? amountText(autoShare[m.id]) : '') : parts[m.id]}
+                <input class=${'mini' + (autoIds.includes(m.id) ? ' auto' : '')} data-calc inputmode="decimal"
+                  placeholder=${autoIds.includes(m.id) && autoShare[m.id] ? amountText(autoShare[m.id]) : '0'}
+                  value=${autoIds.includes(m.id) ? '' : parts[m.id]}
                   onInput=${onAmount((v) => typeExact(m.id, v))} onBlur=${onAmountBlur} />`}
               ${mode !== 'exact' && html`<span class="share muted">${preview[m.id] ? fmt(preview[m.id], currency) : '—'}</span>`}
             </div>
