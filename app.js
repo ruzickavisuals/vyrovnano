@@ -1483,7 +1483,7 @@ function Receipts({ group, title, files, onChange, fresh }) {
 
 
 // Číslo verze, které je vidět v záložce Účet. Zvyšuje se s každým nasazením spolu se značkou v sw.js.
-const APP_VERSION = 44;
+const APP_VERSION = 45;
 
 // iPhone otevře klávesnici jen přímo při klepnutí. Formulář se ale vykreslí až o chvilku později,
 // proto se při klepnutí na + zaměří neviditelné číselné pole a formulář si pak kurzor převezme do částky.
@@ -1602,36 +1602,50 @@ function EntryForm({ group, entry, repeat, onSave, onDelete }) {
   }
 
   // Přesné částky se dělí jen mezi lidi vybrané v „Rovným dílem“ (nebo s nenulovým podílem), ne mezi celou skupinu.
-  // Jednomu z nich (autoId, běžně poslednímu) se částka dopočítává sama, takže součet vždy sedí na celkovou částku.
+  // Komu částku nenapíšu ručně, tomu se dopočítává: zbytek do celkové částky se rozdělí rovným dílem mezi všechny,
+  // kdo ji ručně zadanou nemají. Součet tak sedí na celkovou částku, dokud zbývá aspoň jeden nedopsaný člověk.
   const [picked, setPicked] = useState(() => {
     const ids = members.filter((m) => init.kind !== 'transfer' && (init.parts[m.id] || 0) > 0).map((m) => m.id);
     return ids.length ? ids : members.map((m) => m.id);
   });
-  const [autoId, setAutoId] = useState(() => picked[picked.length - 1]);
+  // Ručně zadané částky (u uložené platby s přesnými částkami všechny).
+  const [typedIds, setTypedIds] = useState(() => (init.mode === 'exact' ? picked : []));
+  // Každý způsob dělení si pamatuje své hodnoty, takže přepínání tam a zpátky nic nevynuluje.
+  const stash = useRef({});
   function changeMode(m) {
     if (m === mode) return;
+    stash.current[mode] = parts;
     // Kdo se na platbě podílí právě teď: zaškrtnutí / nenulové podíly, v přesných částkách ti vybraní.
     let now = mode === 'exact' ? picked : members.filter((x) => Number(parts[x.id]) > 0).map((x) => x.id);
     if (!now.length) now = members.map((x) => x.id);
+    const old = stash.current[m] || {};
     setPicked(now);
-    setAutoId(now[now.length - 1]);
     setMode(m);
-    setParts(Object.fromEntries(members.map((x) => [x.id, m === 'exact' ? '' : now.includes(x.id) ? 1 : 0])));
+    if (m === 'exact') {
+      const keep = typedIds.filter((id) => now.includes(id) && old[id]);
+      setTypedIds(keep);
+      setParts(Object.fromEntries(members.map((x) => [x.id, keep.includes(x.id) ? old[x.id] : ''])));
+    } else if (m === 'shares') {
+      setParts(Object.fromEntries(members.map((x) => [x.id, now.includes(x.id) ? (Number(old[x.id]) > 0 ? old[x.id] : 1) : 0])));
+    } else {
+      setParts(Object.fromEntries(members.map((x) => [x.id, now.includes(x.id) ? 1 : 0])));
+    }
   }
   const setPart = (id, v) => setParts((p) => ({ ...p, [id]: v }));
-  // Ruční zápis do dopočítávaného pole: dopočítávat se začne poslednímu, kdo ještě nemá částku vyplněnou.
+  // Zápis do pole = ručně zadaná částka; vymazané pole se zase začne dopočítávat.
   const typeExact = (id, v) => {
     setPart(id, v);
-    // Ručně zadanou částku nikdy nepřepíšeme: když už nikdo prázdný nezbývá, nedopočítává se nic a hlídá to kontrola součtu.
-    if (id === autoId) setAutoId([...picked].reverse().find((x) => x !== id && !parseAmount(parts[x])) || null);
+    setTypedIds((t) => (v ? (t.includes(id) ? t : [...t, id]) : t.filter((x) => x !== id)));
   };
 
   const amountNow = parseAmount(amountStr);
-  const exactOthers = picked.filter((id) => id !== autoId).reduce((a, id) => a + parseAmount(parts[id]), 0);
-  const autoValue = picked.length > 1 ? Math.max(0, amountNow - exactOthers) : amountNow;
+  const typedNow = picked.filter((id) => typedIds.includes(id));
+  const autoIds = picked.filter((id) => !typedIds.includes(id));
+  const typedSum = typedNow.reduce((a, id) => a + parseAmount(parts[id]), 0);
+  const autoShare = allocate(Math.max(0, amountNow - typedSum), Object.fromEntries(autoIds.map((id) => [id, 1])), paidBy);
   const weights = Object.fromEntries(
     members.map((m) => [m.id, mode === 'exact'
-      ? (!picked.includes(m.id) ? 0 : m.id === autoId ? autoValue : parseAmount(parts[m.id]))
+      ? (!picked.includes(m.id) ? 0 : autoIds.includes(m.id) ? autoShare[m.id] || 0 : parseAmount(parts[m.id]))
       : Number(parts[m.id]) || 0]));
   const preview = allocate(amount, weights, paidBy);
   const exactSum = Object.values(weights).reduce((a, b) => a + b, 0);
@@ -1751,16 +1765,14 @@ function EntryForm({ group, entry, repeat, onSave, onDelete }) {
                 </span>`}
               ${mode === 'exact' && html`
                 <span class="grow who"><${Avatar} m=${m} size=${26} />${m.name}</span>
-                ${m.id === autoId && picked.length > 1 && html`<span class="auto-tag">dopočítáno</span>`}
-                <input class=${'mini' + (m.id === autoId && picked.length > 1 ? ' auto' : '')} data-calc inputmode="decimal" placeholder="0"
-                  value=${m.id === autoId ? (autoValue ? amountText(autoValue) : '') : parts[m.id]}
+                <input class=${'mini' + (autoIds.includes(m.id) ? ' auto' : '')} data-calc inputmode="decimal" placeholder="0"
+                  value=${autoIds.includes(m.id) ? (autoShare[m.id] ? amountText(autoShare[m.id]) : '') : parts[m.id]}
                   onInput=${onAmount((v) => typeExact(m.id, v))} onBlur=${onAmountBlur} />`}
               ${mode !== 'exact' && html`<span class="share muted">${preview[m.id] ? fmt(preview[m.id], currency) : '—'}</span>`}
             </div>
           `)}
-          ${mode === 'exact' && html`<div class="split-calc">
-            ${picked.length < members.length && html`<small class="muted">Jen vybraní v „Rovným dílem“ (${picked.length} z ${members.length})</small>`}
-            <${CalcKeys} /></div>`}
+          ${mode === 'exact' && picked.length < members.length && html`<div class="split-calc">
+            <small class="muted">Jen vybraní v „Rovným dílem“ (${picked.length} z ${members.length})</small></div>`}
         </div>
       `}
 
