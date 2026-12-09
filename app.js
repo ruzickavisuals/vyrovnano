@@ -4,7 +4,7 @@ import {
   balances, settle, stats, debtMove, vocative, toIban, spayd, dateLabel, seed, nextDue, runRecurring,
 } from './logic.js';
 import {
-  syncEnabled, shared, canon, merge, sanitize, sig, LOG_MAX, listRemote, joinRemote, leaveRemote,
+  syncEnabled, shared, canon, merge, sanitize, sig, LOG_MAX, RECEIPT_MAX, uploadReceipt, receiptBlob, rememberReceipt, deleteReceipts, listRemote, joinRemote, leaveRemote,
   resetInvite, kickRemote, remoteVersion, deleteAccount, groupUserIds, syncGroup, listBackups, getBackup, isAdmin, savePushSub, deletePushSub, getNotifyPrefs, setNotifyPrefs,
 } from './sync.js';
 import {
@@ -989,6 +989,7 @@ function EntryRow({ group, e, onEntry, onDelete, showDate }) {
       <span class="ent-top">
         <span class="ent-emo">${emoji}</span>
         <strong class="ent-title">${title}</strong>
+        ${e.files?.length ? html`<span class="ent-clip" title="Přiložená účtenka" aria-label="Přiložená účtenka">📎</span>` : null}
         <strong class="ent-total">${total}</strong>
       </span>
       <span class="ent-bot">
@@ -1370,8 +1371,119 @@ function Stats({ group }) {
 
 /* ---------- Formulář výdaje / převodu ---------- */
 
+/* ---------- Účtenky a faktury u platby ---------- */
+// Jde to jen u skupin uložených na serveru (soubory vidí jen členové skupiny), ne v ukázce bez účtu.
+const receiptsOn = (group) => syncEnabled && !!getSession() && /^[0-9a-f-]{36}$/.test(group?.id || '');
+const sizeText = (b) => (b >= 1048576 ? (b / 1048576).toFixed(1).replace('.', ',') + ' MB' : Math.max(1, Math.round(b / 1024)) + ' kB');
+// Náhled jedné účtenky: obrázek se stáhne až ve chvíli, kdy je vidět, a drží se v paměti po dobu běhu aplikace.
+function useReceipt(f, skip) {
+  const [st, setSt] = useState({ url: '', err: '' });
+  useEffect(() => {
+    let url = '', dead = false;
+    if (skip) return undefined;
+    setSt({ url: '', err: '' });
+    receiptBlob(f).then((b) => { if (dead) return; url = URL.createObjectURL(b); setSt({ url, err: '' }); })
+      .catch((e) => { if (!dead) setSt({ url: '', err: e.message || 'Nejde načíst' }); });
+    return () => { dead = true; if (url) URL.revokeObjectURL(url); };
+  }, [f.p]);
+  return st;
+}
+async function shareReceipt(f, title) {
+  const blob = await receiptBlob(f);
+  const name = `${(title || 'uctenka').replace(/[^\p{L}\p{N} _-]+/gu, '').trim().slice(0, 40) || 'uctenka'}.${f.p.split('.').pop()}`;
+  const file = new File([blob], name, { type: f.t });
+  if (navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); } catch {}
+    return;
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+function ReceiptThumb({ f, onOpen, onRemove }) {
+  const pdf = f.t === 'application/pdf';
+  const { url, err } = useReceipt(f, pdf);
+  return html`
+    <div class="rc-thumb">
+      <button type="button" class="rc-open" onClick=${onOpen} aria-label=${pdf ? 'Otevřít PDF' : 'Zobrazit účtenku'}>
+        ${pdf ? html`<span class="rc-pdf">PDF<small>${sizeText(f.s)}</small></span>`
+          : url ? html`<img src=${url} alt="" />` : html`<span class="rc-wait">${err ? '⚠️' : '…'}</span>`}
+      </button>
+      ${onRemove && html`<button type="button" class="rc-x" onClick=${onRemove} aria-label="Odebrat">✕</button>`}
+    </div>`;
+}
+// Prohlížeč přes celou obrazovku: klepnutím se účtenka zvětší a dá se v ní posouvat.
+function ReceiptViewer({ f, title, onClose }) {
+  const { url, err } = useReceipt(f);
+  const [zoom, setZoom] = useState(false);
+  // Spodní lišta by účtenku překrývala, po dobu prohlížení ji schováme.
+  useEffect(() => { document.body.classList.add('rc-on'); return () => document.body.classList.remove('rc-on'); }, []);
+  return html`
+    <div class="rc-view" role="dialog" aria-label="Účtenka">
+      <div class="rc-bar">
+        <button type="button" class="btn small" onClick=${() => shareReceipt(f, title)}>Sdílet / uložit</button>
+        <button type="button" class="icon-btn" onClick=${onClose} aria-label="Zavřít"><${Icon} name="close" size=${18} /></button>
+      </div>
+      <div class=${'rc-stage' + (zoom ? ' zoom' : '')} onClick=${() => url && setZoom(!zoom)}>
+        ${url ? html`<img src=${url} alt="Účtenka" />` : html`<p class="hint center">${err || 'Načítám…'}</p>`}
+      </div>
+      ${url && html`<p class="rc-tip">${zoom ? 'Klepnutím zmenšíš' : 'Klepnutím zvětšíš'}</p>`}
+    </div>`;
+}
+function Receipts({ group, title, files, onChange, fresh }) {
+  const [busy, setBusy] = useState(0);
+  const [err, setErr] = useState('');
+  const [view, setView] = useState(null);
+  const open = (f) => (f.t === 'application/pdf' ? shareReceipt(f, title).catch((e) => setErr(e.message)) : setView(f));
+  async function pick(ev) {
+    const list = [...(ev.target.files || [])].slice(0, RECEIPT_MAX - files.length);
+    ev.target.value = '';
+    if (!list.length) return;
+    setErr('');
+    setBusy(list.length);
+    let now = files;
+    for (const file of list) {
+      try {
+        const f = await uploadReceipt(group.id, file);
+        fresh.current.add(f.p);
+        now = [...now, f];
+        onChange(now);
+      } catch (e) {
+        setErr(navigator.onLine === false ? 'Bez připojení účtenku nejde nahrát.' : e.message || 'Nahrání se nepovedlo.');
+      }
+      setBusy((n) => n - 1);
+    }
+  }
+  function remove(f) {
+    onChange(files.filter((x) => x.p !== f.p));
+    // Soubor nahraný teprve teď (platba ještě není uložená) můžeme smazat hned; dříve uložený až po uložení platby.
+    if (fresh.current.has(f.p)) { fresh.current.delete(f.p); deleteReceipts([f]); }
+  }
+  return html`
+    <div class="field">
+      <span>Účtenka nebo faktura</span>
+      <div class="rc-row">
+        ${files.map((f) => html`<${ReceiptThumb} key=${f.p} f=${f} onOpen=${() => open(f)} onRemove=${() => remove(f)} />`)}
+        ${busy > 0 && html`<div class="rc-thumb"><span class="rc-wait spin">⏳</span></div>`}
+        ${files.length + busy < RECEIPT_MAX && html`
+          <label class=${'rc-add' + (files.length ? ' compact' : '')}>
+            <input type="file" accept="image/*,application/pdf" multiple onChange=${pick} />
+            <span class="rc-ico">📎</span>
+            <span>${files.length ? 'Další' : 'Vyfotit nebo vybrat'}</span>
+          </label>`}
+      </div>
+      ${err && html`<small class="rc-err">${err}</small>`}
+      ${!files.length && !err && html`<small class="muted">Fotka se sama zmenší. Uvidí ji jen členové skupiny.</small>`}
+      ${view && html`<${ReceiptViewer} f=${view} title=${title} onClose=${() => setView(null)} />`}
+    </div>`;
+}
+
+
 // Číslo verze, které je vidět v záložce Účet. Zvyšuje se s každým nasazením spolu se značkou v sw.js.
-const APP_VERSION = 43;
+const APP_VERSION = 44;
 
 // iPhone otevře klávesnici jen přímo při klepnutí. Formulář se ale vykreslí až o chvilku později,
 // proto se při klepnutí na + zaměří neviditelné číselné pole a formulář si pak kurzor převezme do částky.
@@ -1440,6 +1552,8 @@ function EntryForm({ group, entry, repeat, onSave, onDelete }) {
   const [category, setCategory] = useState(entry ? catOf(entry) : init.category);
   const [catTouched, setCatTouched] = useState(!!entry);
   const [date, setDate] = useState(init.date);
+  const [files, setFiles] = useState(init.files || []);
+  const freshFiles = useRef(new Set()); // nahrané v tomhle otevření formuláře
   const [mode, setMode] = useState(init.mode);
   const [parts, setParts] = useState(() =>
     Object.fromEntries(members.map((m) => {
@@ -1534,7 +1648,10 @@ function EntryForm({ group, entry, repeat, onSave, onDelete }) {
     ev.preventDefault();
     if (error) return;
     clearDraft();
-    const common = { id: entry?.id || uid(), amount, currency, rate, paidBy, date };
+    const common = { id: entry?.id || uid(), amount, currency, rate, paidBy, date, files: files.length ? files : undefined };
+    // Účtenky, které byly u platby dřív a teď už nejsou, se z úložiště smažou.
+    const gone = (entry?.files || []).filter((f) => !files.some((x) => x.p === f.p));
+    if (gone.length) deleteReceipts(gone);
     if (kind === 'transfer') {
       onSave({ ...common, kind, title: 'Převod', mode: 'equal', category: 'other', parts: { [to]: 1 } }, every);
     } else {
@@ -1655,6 +1772,7 @@ function EntryForm({ group, entry, repeat, onSave, onDelete }) {
             ? `Zapíše se teď a pak sám každý týden (další ${dateLabel(nextDue(date, 'week'))}).`
             : `Zapíše se teď a pak sám každý měsíc vždy ${Number(date.slice(8))}. (další ${dateLabel(nextDue(date, 'month'))}).`} Zrušíš to v úpravě skupiny → Pravidelné výdaje.</small>`}
         </div>`}
+      ${receiptsOn(group) && html`<${Receipts} group=${group} title=${title} files=${files} onChange=${(v) => { setFiles(v); touch(); }} fresh=${freshFiles} />`}
       ${entry && html`<${EntryStamp} group=${group} entry=${entry} />`}
       ${/* Připnuté tlačítko: drží se nad spodní lištou a nezávisí na rolování formuláře. */ ''}
       <div class="form-pin">
@@ -3275,6 +3393,7 @@ function App({ user, recovery }) {
       ? `smazána platba ${nameOf(group, e.paidBy)} → ${nameOf(group, Object.keys(e.parts)[0])} · ${fmt(e.amount, e.currency)}`
       : `smazán ${e.kind === 'income' ? 'příjem' : 'výdaj'} „${e.title}“ · ${fmt(e.amount, e.currency)}`, 'deleted', [e.paidBy, ...Object.keys(e.parts)], '🗑️');
     haptic();
+    if (e.files?.length) deleteReceipts(e.files);
     putGroup(drop(logged(group, 'del', gone), id));
   }
   // Zápis platby z okna „Vyrovnat“: celý dluh, jeho část i přeplatek; způsob úhrady se uloží do názvu.

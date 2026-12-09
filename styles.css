@@ -990,3 +990,29 @@ input.mini.auto { border-style: dashed; color: var(--accent); }
   /* Okno má dole odsazení pro lištu (116 px), připnutí se počítá od něj: −10 px = těsně nad pluskem. */
   .form-pin { bottom: -10px; }
 }
+
+/* ---------- Účtenky u platby ---------- */
+.rc-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: stretch; }
+.rc-thumb { position: relative; width: 72px; height: 72px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); overflow: visible; display: grid; place-items: center; }
+.rc-open { width: 100%; height: 100%; border-radius: 11px; overflow: hidden; display: grid; place-items: center; padding: 0; }
+.rc-open img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.rc-pdf { display: flex; flex-direction: column; align-items: center; gap: 2px; font-weight: 700; font-size: 13px; color: var(--accent); }
+.rc-pdf small { font-weight: 500; font-size: 10px; color: var(--muted); }
+.rc-wait { font-size: 18px; color: var(--muted); }
+.rc-wait.spin { animation: rc-pulse 1s ease-in-out infinite; }
+@keyframes rc-pulse { 50% { opacity: 0.35; } }
+.rc-x { position: absolute; top: -7px; right: -7px; width: 22px; height: 22px; border-radius: 50%; background: var(--text); color: var(--bg); font-size: 11px; font-weight: 700; display: grid; place-items: center; box-shadow: 0 2px 6px rgb(0 0 0 / 0.3); }
+.rc-add { flex: 1; min-width: 150px; height: 72px; border-radius: 12px; border: 1px dashed var(--line); color: var(--muted); display: flex; align-items: center; justify-content: center; gap: 8px; font-weight: 600; font-size: 14px; cursor: pointer; position: relative; overflow: hidden; }
+.rc-add.compact { flex: none; min-width: 0; width: 72px; flex-direction: column; gap: 2px; font-size: 11px; }
+.rc-add input { position: absolute; inset: 0; width: 100% !important; height: 100%; opacity: 0; cursor: pointer; padding: 0 !important; border: 0 !important; }
+.rc-ico { font-size: 18px; }
+.rc-err { color: var(--danger, #e5484d); font-weight: 600; }
+.rc-view { position: fixed; inset: 0; z-index: 80; background: rgb(8 10 14 / 0.97); display: flex; flex-direction: column; padding-top: env(safe-area-inset-top); }
+.rc-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; }
+.rc-stage { flex: 1; overflow: auto; display: flex; align-items: flex-start; justify-content: center; -webkit-overflow-scrolling: touch; cursor: zoom-in; }
+.rc-stage img { width: 100%; max-width: 720px; height: auto; display: block; margin: auto; }
+.rc-stage.zoom { cursor: zoom-out; justify-content: flex-start; }
+.rc-stage.zoom img { width: 240%; max-width: none; margin: 0; }
+.rc-tip { text-align: center; font-size: 12px; color: #8b93a1; padding: 8px 0 calc(env(safe-area-inset-bottom) + 12px); }
+.ent-clip { font-size: 12px; opacity: 0.75; flex: none; }
+.rc-on .tabbar { display: none; }
