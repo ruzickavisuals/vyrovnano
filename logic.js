@@ -164,8 +164,36 @@ export function groupAmount(v) {
   return i < 0 ? whole : whole + ',' + t.slice(i + 1).replace(/,/g, '');
 }
 
+// Počítání přímo v poli s částkou: „250+180“, „3×120“, „1.000−15÷2“. Znaménka se sjednotí na + − × ÷
+// (z klávesnice projde i * x / : a obyčejná pomlčka), každé číslo se zformátuje zvlášť.
+// `typing` = text právě psaný do pole, kde jsou tečky jen naše oddělovače tisíců.
+export const hasOp = (str) => /[+−×÷]/.test(String(str || ''));
+export function groupExpr(v, typing) {
+  const t = String(v ?? '').replace(/\s/g, '').replace(/[*xX]/g, '×').replace(/[/:]/g, '÷').replace(/[-–]/g, '−')
+    .replace(/[^0-9.,+−×÷]/g, '').replace(/^[+−×÷]+/, '').replace(/[+−×÷]+(?=[+−×÷])/g, '');
+  return t.split(/([+−×÷])/).map((p, i) => (i % 2 || !p ? p : groupAmount(typing ? p.replace(/\./g, '') : p))).join('');
+}
+// Výsledek výrazu jako číslo (ne haléře). Násobení a dělení má přednost; nedopsaný konec („250+“) se nepočítá.
+export function calc(str) {
+  const parts = groupExpr(str).replace(/[+−×÷]$/, '').split(/([+−×÷])/);
+  const num = (p) => parseFloat(p.replace(/\./g, '').replace(',', '.'));
+  const sum = [];
+  let cur = num(parts[0] || '');
+  if (!Number.isFinite(cur)) return NaN;
+  let sign = 1;
+  for (let i = 1; i < parts.length; i += 2) {
+    const op = parts[i], n = num(parts[i + 1] || '');
+    if (!Number.isFinite(n)) return NaN;
+    if (op === '×') cur *= n;
+    else if (op === '÷') cur /= n;
+    else { sum.push(sign * cur); sign = op === '+' ? 1 : -1; cur = n; }
+  }
+  sum.push(sign * cur);
+  return sum.reduce((x, y) => x + y, 0);
+}
+
 export function parseAmount(str) {
-  const n = parseFloat(groupAmount(str).replace(/\./g, '').replace(',', '.'));
+  const n = calc(str);
   return Number.isFinite(n) && n > 0 ? Math.round(n * 100) : 0;
 }
 

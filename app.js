@@ -1,6 +1,6 @@
 import { options, html, render, useState, useEffect, useLayoutEffect, useMemo, useRef } from './vendor/preact-htm.js';
 import {
-  CATS, cat, catOf, guessCategory, learnedCategory, registerCats, customCategory, applyCats, titleStarts, CURRENCIES, uid, today, fmt, parseAmount, groupAmount, myImpact, allocate, baseAmount, shares,
+  CATS, cat, catOf, guessCategory, learnedCategory, registerCats, customCategory, applyCats, titleStarts, CURRENCIES, uid, today, fmt, parseAmount, groupAmount, groupExpr, hasOp, myImpact, allocate, baseAmount, shares,
   balances, settle, stats, debtMove, vocative, toIban, spayd, dateLabel, seed, nextDue, runRecurring,
 } from './logic.js';
 import {
@@ -476,6 +476,44 @@ function Balance({ cents, currency, zero }) {
 
 // Částky v polích: tisíce oddělené tečkou (10.000), desetinná čárka. Kurzor zůstane, kde byl.
 const amountText = (cents) => groupAmount(String(cents / 100).replace('.', ','));
+// Když pole s výpočtem („250+180“) ztratí kurzor, zůstane v něm rovnou výsledek.
+const settleAmount = (el) => {
+  if (!el || !hasOp(el.value)) return;
+  const cents = parseAmount(el.value);
+  el.value = cents ? amountText(cents) : '';
+  el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertReplacementText' }));
+};
+const onAmountBlur = (e) => settleAmount(e.target);
+// Tlačítka + − × ÷ pod částkou (číselná klávesnice telefonu je nemá). Píšou do pole s částkou, ve kterém je
+// zrovna kurzor, jinak do toho posledního; kurzor v poli nechávají, takže klávesnice zůstane otevřená.
+let lastCalc = null;
+addEventListener('focusin', (e) => { if (e.target?.matches?.('input[data-calc]')) lastCalc = e.target; });
+function CalcKeys({ scope }) {
+  const ref = useRef();
+  const target = () => {
+    const root = ref.current?.closest(scope || 'form') || document;
+    const a = document.activeElement;
+    if (a?.matches?.('input[data-calc]') && root.contains(a)) return a;
+    return lastCalc && lastCalc.isConnected && root.contains(lastCalc) ? lastCalc : root.querySelector('input[data-calc]');
+  };
+  const put = (op) => {
+    const el = target();
+    if (!el) return;
+    if (op === '=') return settleAmount(el);
+    const from = el.selectionStart ?? el.value.length, to = el.selectionEnd ?? from;
+    if (!el.value.slice(0, from).replace(/[+−×÷]/g, '')) return; // výpočet nezačíná znaménkem
+    el.value = el.value.slice(0, from) + op + el.value.slice(to);
+    try { el.setSelectionRange(from + 1, from + 1); } catch {}
+    el.dispatchEvent(new InputEvent('input', { bubbles: true, data: op, inputType: 'insertText' }));
+    if (document.activeElement !== el) el.focus({ preventScroll: true });
+  };
+  const keep = (e) => e.preventDefault();
+  return html`
+    <div class="calc-keys" ref=${ref} role="group" aria-label="Počítání v částce">
+      ${[['+', 'plus'], ['−', 'minus'], ['×', 'krát'], ['÷', 'děleno'], ['=', 'spočítat']].map(([op, name]) => html`
+        <button type="button" class=${op === '=' ? 'eq' : ''} aria-label=${name} onPointerDown=${keep} onMouseDown=${keep} onClick=${() => put(op)}>${op}</button>`)}
+    </div>`;
+}
 const onAmount = (set) => (e) => {
   const el = e.target;
   let raw = el.value, at = el.selectionStart ?? raw.length;
@@ -483,7 +521,7 @@ const onAmount = (set) => (e) => {
   if (e.data === '.' && at > 0 && raw[at - 1] === '.') raw = raw.slice(0, at - 1) + ',' + raw.slice(at);
   const before = raw.slice(0, at).replace(/[\s.]/g, '').length;
   // Při psaní jsou všechny zbylé tečky jen naše oddělovače; u vloženého textu to pozná groupAmount.
-  const v = groupAmount(e.inputType === 'insertFromPaste' ? raw : raw.replace(/\./g, ''));
+  const v = groupExpr(raw, e.inputType !== 'insertFromPaste');
   set(v);
   el.value = v;
   let pos = 0;
@@ -1333,7 +1371,7 @@ function Stats({ group }) {
 /* ---------- Formulář výdaje / převodu ---------- */
 
 // Číslo verze, které je vidět v záložce Účet. Zvyšuje se s každým nasazením spolu se značkou v sw.js.
-const APP_VERSION = 41;
+const APP_VERSION = 42;
 
 // iPhone otevře klávesnici jen přímo při klepnutí. Formulář se ale vykreslí až o chvilku později,
 // proto se při klepnutí na + zaměří neviditelné číselné pole a formulář si pak kurzor převezme do částky.
@@ -1486,9 +1524,13 @@ function EntryForm({ group, entry, repeat, onSave, onDelete }) {
       ${!entry && html`<${Seg} value=${kind} onChange=${setKind} options=${[['expense', 'Výdaj'], ['income', 'Příjem'], ['transfer', 'Převod']]} />`}
 
       <div class="amount-row">
-        <input class="amount" ref=${amountRef} inputmode="decimal" placeholder="0" value=${amountStr} onInput=${onAmount(setAmountStr)} aria-label="Částka" />
+        <input class="amount" ref=${amountRef} data-calc inputmode="decimal" placeholder="0" value=${amountStr} onInput=${onAmount(setAmountStr)} onBlur=${onAmountBlur} aria-label="Částka" />
         <div class="cur-pick"><${Select} label="Měna" value=${currency} onChange=${pickCurrency}
           options=${[...new Set([group.currency, ...CURRENCIES])].map((c) => [c, c])} /></div>
+      </div>
+      <div class="calc-row">
+        <${CalcKeys} />
+        ${hasOp(amountStr) && html`<span class="calc-out">${amount ? '= ' + fmt(amount, currency) : '…'}</span>`}
       </div>
       ${foreign && html`
         <label class="field">
@@ -1568,10 +1610,11 @@ function EntryForm({ group, entry, repeat, onSave, onDelete }) {
                 </span>`}
               ${mode === 'exact' && html`
                 <span class="grow who"><${Avatar} m=${m} size=${26} />${m.name}</span>
-                <input class="mini" inputmode="decimal" placeholder="0" value=${parts[m.id]} onInput=${onAmount((v) => setPart(m.id, v))} />`}
+                <input class="mini" data-calc inputmode="decimal" placeholder="0" value=${parts[m.id]} onInput=${onAmount((v) => setPart(m.id, v))} onBlur=${onAmountBlur} />`}
               ${mode !== 'exact' && html`<span class="share muted">${preview[m.id] ? fmt(preview[m.id], currency) : '—'}</span>`}
             </div>
           `)}
+          ${mode === 'exact' && html`<div class="split-calc"><${CalcKeys} /></div>`}
         </div>
       `}
 
@@ -1584,7 +1627,10 @@ function EntryForm({ group, entry, repeat, onSave, onDelete }) {
             : `Zapíše se teď a pak sám každý měsíc vždy ${Number(date.slice(8))}. (další ${dateLabel(nextDue(date, 'month'))}).`} Zrušíš to v úpravě skupiny → Pravidelné výdaje.</small>`}
         </div>`}
       ${entry && html`<${EntryStamp} group=${group} entry=${entry} />`}
-      <button class="btn primary wide" disabled=${!!error}>${error || (entry ? 'Uložit změny' : every ? 'Přidat a opakovat' : 'Přidat')}${hx()}</button>
+      ${/* Připnuté tlačítko: drží se nad spodní lištou a nezávisí na rolování formuláře. */ ''}
+      <div class="form-pin">
+        <button class="btn primary wide" disabled=${!!error}>${error || (entry ? 'Uložit změny' : every ? 'Přidat a opakovat' : 'Přidat')}${hx()}</button>
+      </div>
       ${entry && html`<button type="button" class="btn danger wide" onClick=${onDelete}>Smazat</button>`}
     </form>
   `;
@@ -1815,10 +1861,14 @@ function PaySheet({ group, pay, onSave }) {
       <label class="field">
         <span>Kolik se teď platí</span>
         <div class="amount-row">
-          <input class="amount" inputmode="decimal" placeholder="0" value=${str} onInput=${onAmount(setStr)} aria-label="Částka" />
+          <input class="amount" data-calc inputmode="decimal" placeholder="0" value=${str} onInput=${onAmount(setStr)} onBlur=${onAmountBlur} aria-label="Částka" />
           <span class="pay-cur">${cur}</span>
         </div>
       </label>
+      <div class="calc-row">
+        <${CalcKeys} scope=".sheet-body" />
+        ${hasOp(str) && html`<span class="calc-out">${amount ? '= ' + fmt(amount, cur) : '…'}</span>`}
+      </div>
       <div class="chips">
         <button class=${'chip' + (rest === 0 ? ' on' : '')} onClick=${() => setStr(asText(pay.amount))}>Celý dluh</button>
         ${half > 0 && half < pay.amount && html`
