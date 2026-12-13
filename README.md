@@ -1,0 +1,106 @@
+# Vyrovnáno
+
+Webová aplikace (PWA) na dělení společných výdajů. Náhrada za Settle Up.
+
+- Ostrý provoz: https://ruzickavisuals.github.io/vyrovnano/
+- Zdrojový kód: https://github.com/ruzickavisuals/vyrovnano (větev `main`)
+- Backend: Supabase (databáze, přihlášení, úložiště účtenek, jedna Edge Function)
+
+Tento dokument je pro člověka, který aplikaci spravuje a kontroluje.
+
+## Spuštění na vlastním počítači
+
+Aplikace nemá žádný build. Jsou to statické soubory, stačí je servírovat přes HTTP. Není potřeba Node ani žádné balíčky, jen Python 3, který je na macOS po instalaci vývojářských nástrojů (`xcode-select --install`).
+
+```bash
+python3 -m http.server 5173
+```
+
+Pak otevři http://localhost:5173/ v prohlížeči. Přímé otevření `index.html` z disku nefunguje, protože aplikace používá ES moduly a service worker.
+
+### Dva režimy
+
+Chování řídí soubor `config.js`:
+
+| `SUPABASE_KEY` | Co se stane |
+| --- | --- |
+| vyplněný (výchozí) | Aplikace se připojí k **ostré databázi**. Po přihlášení pracuješ se skutečnými daty uživatelů. |
+| prázdný řetězec `''` | Lokální ukázkový režim bez účtů. Data jsou jen v prohlížeči (`localStorage`), nic se nikam neposílá. |
+
+Pro zkoušení a kontrolu kódu používej ukázkový režim. Změnu `config.js` s prázdným klíčem **nikdy necommituj**, vypnula by synchronizaci všem.
+
+Přihlášení přes Google funguje jen z adres povolených v Supabase (Authentication → URL Configuration). `localhost` tam ve výchozím stavu není.
+
+### Service worker při vývoji
+
+`sw.js` drží soubory v mezipaměti a novou verzi stahuje na pozadí, takže změna se projeví až při druhém načtení. Při vývoji je nejjednodušší v DevTools zapnout Application → Service Workers → „Bypass for network“, nebo otevírat stránku v anonymním okně.
+
+## Struktura
+
+| Soubor | Účel |
+| --- | --- |
+| `index.html` | Kostra stránky, CSP, načtení skriptů |
+| `boot.js` | Hlídač startu: když se aplikace do 12 s nenačte, smaže mezipaměť a zkusí to znovu |
+| `app.js` | Celé uživatelské rozhraní (Preact + htm, bez JSX) |
+| `logic.js` | Výpočty: dělení částek, zůstatky, vyrovnání dluhů, rozpoznání kategorií. Částky jsou celá čísla v haléřích |
+| `sync.js` | Synchronizace se Supabase, slučování změn, validace dat ze serveru, účtenky |
+| `auth.js` | Přihlášení (e-mail, Google) a práce s relací |
+| `push.js` | Notifikace přes Web Push |
+| `import.js` | Import dat ze Settle Up |
+| `emoji.js` | Seznam emoji pro výběr ikon |
+| `sw.js` | Service worker: offline provoz a aktualizace |
+| `styles.css` | Všechny styly |
+| `config.js` | Adresa a veřejný klíč Supabase |
+| `vendor/preact-htm.js` | Preact a htm, přibalené, žádné CDN |
+| `supabase.sql` | Kompletní schéma databáze (tabulky, RLS, funkce, plánované úlohy) |
+| `supabase/migrace/` | Jednotlivé změny schématu podle data |
+| `supabase/functions/notify/` | Edge Function pro rozesílání notifikací |
+| `privacy.html` | Zásady ochrany soukromí |
+
+## Nasazení
+
+GitHub Pages servíruje větev `main` přímo. Push do `main` znamená nasazení, žádný mezikrok.
+
+Při každém nasazení zvyš číslo verze **na dvou místech**:
+
+- `sw.js`: `const VERSION = 'vyrovnano-vN'`
+- `app.js`: `const APP_VERSION = N` (zobrazuje se v záložce Účet)
+
+Když do aplikace přidáš nový soubor, doplň ho do seznamu `ASSETS` v `sw.js`, jinak nebude fungovat offline.
+
+Ověření, že je nová verze venku:
+
+```bash
+curl -s "https://ruzickavisuals.github.io/vyrovnano/sw.js?$(date +%s)" | grep VERSION
+```
+
+## Backend (Supabase)
+
+Projekt: `pfikocjcjleshidgwapi`. Přístup do administrace má jen Filip a musí ti ho přidělit zvlášť (Supabase → Organization → Team). Ze zdrojového kódu se do administrace dostat nedá.
+
+- **Klíč v `config.js`** je veřejný (publishable). Smí být v repozitáři. Všechna ochrana dat stojí na pravidlech RLS v databázi, ne na utajení klíče.
+- **Tajné klíče** (service role, heslo k databázi) v repozitáři nejsou a nesmí se tam dostat.
+- **Schéma** se mění v SQL editoru v administraci. Každou změnu ulož jako nový soubor do `supabase/migrace/` a promítni do `supabase.sql`.
+- **Edge Function `notify`** se nasazuje z administrace (Edge Functions → notify → Deploy). Klíče pro Web Push si generuje sama a ukládá do tabulky `app_secrets`.
+- **Úložiště `uctenky`** je soukromé. K souborům se dostanou jen členové skupiny, kontroluje to funkce `can_use_receipt`.
+- **Zálohy v databázi** běží přes `pg_cron` každých 15 minut (`backup_groups`).
+
+### Pravidla, která je potřeba zachovat
+
+- Cizí číslo účtu smí měnit jen administrátor. Uživatel mění jen své vlastní.
+- Administrátor v aplikaci nevidí cizí skupiny.
+- Platba přes QR kód nenese předvyplněnou zprávu.
+- Znaménko a barva částky u platby vždy odpovídají skutečnému směru peněz (funkce `myImpact` v `logic.js`).
+
+## Co v repozitáři není
+
+- Skutečná data uživatelů. Ta jsou jen v Supabase.
+- Zálohovací a kontrolní skripty z Filipova Macu (`~/.config/vyrovnano/`) a šifrovací klíč k zálohám.
+- Automatické testy. Projekt žádné nemá, změny se ověřují ručně v prohlížeči.
+
+## Kontrola po změně
+
+1. Spusť lokálně v ukázkovém režimu a projdi: nová platba, všechny tři způsoby dělení, úprava skupiny, záložka Dluhy.
+2. Vyzkoušej úzké okno (375 px) a tmavý i světlý režim.
+3. V konzoli prohlížeče nesmí být chyby ani porušení CSP.
+4. Po nasazení ověř číslo verze v záložce Účet.
