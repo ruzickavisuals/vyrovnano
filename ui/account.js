@@ -10,7 +10,7 @@ import { Qr } from './qr.js';
 import { Logo, calm, hx, haptic, celebrate, Seg, ask, Select, Avatar, pickImage } from './base.js';
 
 // Číslo verze, které je vidět v záložce Účet. Zvyšuje se s každým nasazením spolu se značkou v sw.js.
-const APP_VERSION = 48;
+const APP_VERSION = 49;
 
 function downloadFile(name, text) {
   const a = document.createElement('a');
