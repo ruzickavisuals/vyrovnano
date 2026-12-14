@@ -9,6 +9,7 @@ const PREFIX = 'vyrovnano-sada-';
 const META = 'vyrovnano-meta';
 const ASSETS = [
   './', 'index.html', 'styles.css', 'boot.js', 'app.js', 'logic.js', 'sync.js', 'auth.js', 'push.js', 'import.js', 'emoji.js', 'config.js',
+  'ui/base.js', 'ui/invite.js', 'ui/qr.js', 'ui/home.js', 'ui/group.js', 'ui/entry-form.js', 'ui/group-form.js', 'ui/pay.js', 'ui/share.js', 'ui/account.js',
   'vendor/preact-htm.js', 'vendor/qrcode.js', 'manifest.webmanifest', 'privacy.html',
   'brand/logo-dark.svg', 'brand/logo-light.svg', 'brand/icon-32.png', 'brand/icon-180.png', 'brand/icon-192.png', 'brand/icon-512.png',
 ];

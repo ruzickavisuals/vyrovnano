@@ -41,7 +41,17 @@ Přihlášení přes Google funguje jen z adres povolených v Supabase (Authenti
 | --- | --- |
 | `index.html` | Kostra stránky, CSP, načtení skriptů |
 | `boot.js` | Hlídač startu: když se aplikace do 12 s nenačte, smaže mezipaměť a zkusí to znovu |
-| `app.js` | Celé uživatelské rozhraní (Preact + htm, bez JSX) |
+| `app.js` | Hlavní komponenta `App` (stav, synchronizace, navigace mezi okny), start aplikace, uložená data v zařízení |
+| `ui/base.js` | Základní prvky rozhraní: ikony, animace a odezva, okno `Sheet`, dialogy (`ask`, `notify`), výběry, pole pro částky, avatar, výběr emoji |
+| `ui/home.js` | Úvodní obrazovka se seznamem skupin a uvítáním |
+| `ui/group.js` | Detail skupiny: záznamy, historie úprav, dluhy, statistiky |
+| `ui/entry-form.js` | Formulář záznamu, účtenky, vysunutí klávesnice na telefonu |
+| `ui/group-form.js` | Nastavení skupiny, kategorie, pravidelné platby |
+| `ui/pay.js` | Vyrovnání dluhu, převod dluhu mezi skupinami |
+| `ui/share.js` | Sdílení skupiny, „Kdo jsi?“, hledání |
+| `ui/account.js` | Přihlášení, profil, notifikace, dvoufázové ověření, zálohy, průvodce; číslo verze `APP_VERSION` |
+| `ui/qr.js` | QR kód pro platbu |
+| `ui/invite.js` | Kód pozvánky z adresy a jeho úschova v zařízení |
 | `logic.js` | Výpočty: dělení částek, zůstatky, vyrovnání dluhů, rozpoznání kategorií. Částky jsou celá čísla v haléřích |
 | `sync.js` | Synchronizace se Supabase, slučování změn, validace dat ze serveru, účtenky |
 | `auth.js` | Přihlášení (e-mail, Google) a práce s relací |
@@ -66,7 +76,9 @@ GitHub Pages servíruje větev `main` přímo. Push do `main` znamená nasazení
 Při každém nasazení zvyš číslo verze **na dvou místech**:
 
 - `sw.js`: `const VERSION = 'vyrovnano-vN'`
-- `app.js`: `const APP_VERSION = N` (zobrazuje se v záložce Účet)
+- `ui/account.js`: `const APP_VERSION = N` (zobrazuje se v záložce Účet)
+
+Každý nový soubor aplikace (např. v `ui/`) patří do seznamu `ASSETS` v `sw.js` (jinak nefunguje offline) a do `<link rel="modulepreload">` v `index.html`. Moduly v `ui/` nesmí importovat `app.js`.
 
 Když do aplikace přidáš nový soubor, doplň ho do seznamu `ASSETS` v `sw.js`, jinak nebude fungovat offline.
 
