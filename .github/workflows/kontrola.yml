@@ -1,0 +1,91 @@
+# Automatické kontroly při každém push a pull requestu. Nic nenasazuje, nepoužívá žádná tajemství
+# a nepřipojuje se k Supabase: aplikace běží jen v ukázkovém režimu, databáze je dočasný Postgres v CI.
+name: Kontrola
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+# TODO (ručně, potřebuje síť): připnout akce na celé SHA commitu místo @v4 (actions/checkout, setup-node,
+# upload-artifact) a přidat package-lock.json (npm install --package-lock-only), aby šel použít npm ci.
+
+env:
+  # Bez telemetrie a hlášení nástrojů.
+  DO_NOT_TRACK: '1'
+  NPM_CONFIG_UPDATE_NOTIFIER: 'false'
+  NPM_CONFIG_FUND: 'false'
+  NPM_CONFIG_AUDIT: 'false'
+
+jobs:
+  testy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          # Jako v Supabase: superuživatel je supabase_admin, role postgres (vlastník schématu) superuživatelem není.
+          POSTGRES_USER: supabase_admin
+          POSTGRES_PASSWORD: supabase_admin
+          POSTGRES_DB: postgres
+          # Značka, bez které tests/sql/run.sh odmítne běžet (mění role celého serveru).
+          POSTGRES_INITDB_ARGS: -c cluster_name=vyrovnano-test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U supabase_admin -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Syntaxe všech JS souborů
+        run: |
+          set -e
+          for f in $(git ls-files '*.js' '*.mjs'); do node --check "$f"; done
+
+      - name: Testy (node --test)
+        run: node --test tests/
+
+      - name: Kontroly konzistence (přísně, i config.js)
+        run: node tests/checks.mjs
+
+      - name: Testy databáze (obě varianty schématu, role postgres s BYPASSRLS i bez)
+        env:
+          PGHOST: localhost
+          PGPORT: '5432'
+          PGUSER: supabase_admin
+          PGPASSWORD: supabase_admin
+          PGDATABASE: postgres
+          VLASTNIK: BYPASSRLS NOBYPASSRLS
+        run: |
+          sudo apt-get install -y -qq postgresql-client >/dev/null
+          sh tests/sql/run.sh
+
+      - name: Instalace Playwright (jen pro test v prohlížeči)
+        run: |
+          npm install --no-save --ignore-scripts
+          npx playwright install --with-deps chromium
+
+      - name: Test v prohlížeči (ukázkový režim, jen localhost)
+        # demo-server.sh si udělá kopii aplikace s prázdným klíčem v config.js; repozitář se nemění.
+        run: npx playwright test -c tests/e2e/playwright.config.mjs
+
+      - name: Snímky obrazovky při selhání (jen artefakt v GitHub Actions)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: test-results/
+          retention-days: 3
+          if-no-files-found: ignore

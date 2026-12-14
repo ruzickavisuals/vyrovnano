@@ -825,7 +825,7 @@ grant execute on function public.studio_sync(text, jsonb) to anon, authenticated
 -- z daleké budoucnosti obsadilo historii natrvalo. Id porovnáváme bajtově (collate "C") jako aplikace.
 create or replace function public.merge_log(p_old jsonb, p_new jsonb)
 returns jsonb
-language sql stable set search_path = ''
+language sql volatile set search_path = ''
 as $$
   with now_ms as (select floor(extract(epoch from clock_timestamp()) * 1000)::numeric as n),
   raw as (
@@ -1052,6 +1052,15 @@ as $$
 declare files integer; bytes bigint;
 begin
   if not public.can_use_receipt(p_name) then return false; end if;
+  -- Pojistka: když vlastník funkce soubory v storage.objects nevidí (nemá BYPASSRLS ani politiku pro čtení
+  -- a tabulka mu nepatří), počet by vyšel 0 a kvóta by neplatila. Pak raději nepovolit nic.
+  if not exists (select 1 from pg_catalog.pg_roles r where r.rolname = current_user and (r.rolsuper or r.rolbypassrls))
+     and not pg_catalog.pg_has_role(current_user, (select c.relowner from pg_catalog.pg_class c where c.oid = 'storage.objects'::regclass), 'USAGE')
+     and not exists (select 1 from pg_catalog.pg_policy p
+                     where p.polrelid = 'storage.objects'::regclass and p.polcmd in ('r', '*') and p.polpermissive
+                       and (0::oid = any(p.polroles) or (select r.oid from pg_catalog.pg_roles r where r.rolname = current_user) = any(p.polroles))) then
+    return false;
+  end if;
   select count(*), coalesce(sum(case when (o.metadata ->> 'size') ~ '^\d{1,15}$' then (o.metadata ->> 'size')::bigint else 0 end), 0)
     into files, bytes
     from storage.objects o
@@ -1061,6 +1070,13 @@ end;
 $$;
 revoke execute on function public.can_upload_receipt(text) from public, anon;
 grant execute on function public.can_upload_receipt(text) to authenticated;
+
+-- Vlastník schématu (v Supabase role postgres) musí účtenky vidět, aby funkce s jeho právy (kvóta v can_upload_receipt,
+-- úklid v receipt_orphans) počítaly se skutečnými soubory i tehdy, když role nemá BYPASSRLS. Jen čtení a jen kbelík
+-- účtenek; anon ani authenticated tím nic nedostanou.
+drop policy if exists "uctenky vlastnik schematu" on storage.objects;
+create policy "uctenky vlastnik schematu" on storage.objects for select to postgres
+  using (bucket_id = 'uctenky');
 
 drop policy if exists "uctenky vlozeni" on storage.objects;
 create policy "uctenky vlozeni" on storage.objects for insert to authenticated

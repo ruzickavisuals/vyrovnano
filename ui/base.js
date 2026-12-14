@@ -1,6 +1,6 @@
 // Základní stavební kameny rozhraní: logo, ikony, animace a odezva, okna (Sheet), dialogy, výběry, pole pro částky, avatar, výběr emoji.
 import { options, html, useState, useEffect, useLayoutEffect, useRef } from '../vendor/preact-htm.js';
-import { cat, today, fmt, parseAmount, groupAmount, groupExpr, hasOp } from '../logic.js';
+import { today, fmt, parseAmount, groupAmount, groupExpr, hasOp } from '../logic.js';
 import { EMOJI } from '../emoji.js';
 
 // První emoji z napsaného textu (i složené, např. vlajky nebo rodina).
