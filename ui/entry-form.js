@@ -443,7 +443,7 @@ function EntryForm({ group, entry, repeat, onSave, onDelete }) {
       <div class="form-pin">
         <button class="btn primary wide" disabled=${!!error}>${error || (entry ? 'Uložit změny' : every ? 'Přidat a opakovat' : 'Přidat')}${hx()}</button>
       </div>
-      ${entry && html`<button type="button" class="btn danger wide" onClick=${onDelete}>Smazat</button>`}
+      ${entry && onDelete && html`<button type="button" class="btn danger wide" onClick=${onDelete}>Smazat</button>`}
     </form>
   `;
 }

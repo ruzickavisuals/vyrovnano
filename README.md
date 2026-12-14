@@ -108,6 +108,8 @@ Projekt: `pfikocjcjleshidgwapi`. Přístup do administrace má jen Filip a musí
 ### Pravidla, která je potřeba zachovat
 
 - Cizí číslo účtu smí měnit jen administrátor. Uživatel mění jen své vlastní.
+- Nastavení skupiny (název, ikona, barva, měna, konec akce, kategorie, cizí členové, obnova ze zálohy) mění jen ten, kdo skupinu založil, nebo administrátor. Běžnému členovi server změnu vrátí (`protect_group`).
+- Záznam smí smazat jen ten, kdo ho zadal (`cb`; u starších záznamů bez `cb` ten, kdo platil), vlastník skupiny nebo administrátor. Jinak server vrátí `foreign delete` (`protect_entries`) a aplikace záznam vrátí zpátky. Skupinu samotnou smazat nejde, jde jen opustit.
 - Administrátor má práva správce jen po přihlášení s dvoufázovým ověřením (aal2). Bez něj je jako běžný uživatel.
 - Historie úprav ve skupině se jen doplňuje: server ji při uložení sloučí s uloženou, takže starý záznam nikdo nesmaže ani nepřepíše.
 - Jedno uložení nesmí smazat víc než 50 záznamů a zároveň víc než 30 % skupiny (server vrátí `mass delete`, aplikace smazané záznamy vrátí a vysvětlí proč). Výjimka je výslovná obnova ze zálohy: aplikace při ní pošle čas zálohy (`restore` v datech, server ho neukládá) a výsledek musí obsahovat všechny záznamy té zálohy. Starší verze aplikace čas neposílají, takže u nich velká obnova skončí odmítnutím.

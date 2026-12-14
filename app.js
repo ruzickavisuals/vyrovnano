@@ -1,6 +1,6 @@
 import { html, render, useState, useEffect, useRef } from './vendor/preact-htm.js';
-import { cat, catOf, registerCats, applyCats, setCatGroup, CURRENCIES, uid, today, fmt, debtMove, dateLabel, seed, nextDue, runRecurring, clock, later } from './logic.js';
-import { syncEnabled, shared, canon, sanitize, sig, LOG_MAX, deleteReceipts, listRemote, joinRemote, leaveRemote, resetInvite, kickRemote, remoteVersion, deleteAccount, syncGroup, mergeRemote, GroupFullError, MassDeleteError, undoDeletes, getBackup, isAdmin, savePushSub, deletePushSub } from './sync.js';
+import { cat, catOf, registerCats, applyCats, setCatGroup, CURRENCIES, uid, today, fmt, debtMove, dateLabel, seed, nextDue, runRecurring, clock, later, canManage, canDelete } from './logic.js';
+import { syncEnabled, shared, canon, sanitize, sig, LOG_MAX, deleteReceipts, listRemote, joinRemote, leaveRemote, resetInvite, kickRemote, remoteVersion, deleteAccount, syncGroup, mergeRemote, GroupFullError, ForeignDeleteError, MassDeleteError, undoDeletes, getBackup, isAdmin, savePushSub, deletePushSub } from './sync.js';
 import { getSession, onAuthChange, signOut, consumeUrl, refreshMfa } from './auth.js';
 import { parseSettleUp, decodeText } from './import.js';
 import { pushState, pausePush, resumePush, notifyGroup } from './push.js';
@@ -241,7 +241,7 @@ function App({ user, recovery }) {
         notify(e.message);
       }
       // Hromadné smazání server odmítl: smazané záznamy vrátíme, jinak by se skupina už nikdy neuložila.
-      if (e instanceof MassDeleteError) {
+      if (e instanceof MassDeleteError || e instanceof ForeignDeleteError) {
         setGroups((gs) => gs.map((x) => {
           if (x.id !== id) return x;
           const back = undoDeletes(x, e.remote);
@@ -435,6 +435,9 @@ function App({ user, recovery }) {
   async function deleteEntry(id) {
     const e = group.entries.find((x) => x.id === id);
     if (!e) return;
+    if (!canDelete(group, e, user, admin)) {
+      return notify('Tenhle záznam zadal někdo jiný. Smazat ho může jen on, nebo ten, kdo skupinu založil.');
+    }
     // Razítko smazání musí být novější než poslední úprava záznamu, jinak by se smazaný záznam při slučování vrátil.
     const drop = (g, eid) => ({ ...g, entries: g.entries.filter((x) => x.id !== eid),
       dead: { ...(g.dead || {}), [eid]: later(g.entries.find((x) => x.id === eid)?.u, g.dead?.[eid]) } });
@@ -639,6 +642,7 @@ function App({ user, recovery }) {
   // Obnova ze zálohy: záznamy ze zálohy dostanou nové časové razítko, aby při slučování
   // vyhrály nad novějším stavem; záznamy, které v záloze nejsou, se označí jako smazané.
   async function restoreBackup(at, label) {
+    if (!canManage(group, user, admin)) return notify('Obnovit skupinu ze zálohy může jen ten, kdo ji založil.');
     if (!(await ask(`Obnovit skupinu do stavu z ${label}? Změny provedené po tomto čase zmizí všem členům.`))) return;
     try {
       const data = await getBackup(group.id, at);
@@ -749,6 +753,7 @@ function App({ user, recovery }) {
       ${sheet?.type === 'group' && html`
         <${Sheet} title=${sheet.group ? 'Upravit skupinu' : 'Nová skupina'} onClose=${close}>
           <${GroupForm} group=${sheet.group} profile=${prof} userId=${user?.id} admin=${admin} onSave=${saveGroupForm}
+            locked=${!!sheet.group && !canManage(sheet.group, user, admin)}
             onWho=${sheet.group ? () => setSheet({ type: 'who' }) : null}
             deleteLabel=${!user ? 'Smazat skupinu' : sheet.group?.members.some((m) => m.uid && m.uid !== user.id) ? 'Opustit skupinu' : 'Smazat skupinu'}
             onDelete=${() => removeGroup(sheet.group)} onBackups=${() => setSheet({ type: 'backups' })}
@@ -758,9 +763,10 @@ function App({ user, recovery }) {
         <${Sheet} title=${sheet.entry?.mv ? 'Převedený dluh' : sheet.entry ? 'Upravit platbu' : 'Nová platba'} onClose=${close}>
           ${sheet.entry?.mv
             ? html`<${MovedInfo} group=${group} entry=${sheet.entry} other=${groups.find((g) => g.id === sheet.entry.mvg)}
-                onDelete=${() => deleteEntry(sheet.entry.id)} />`
+                onDelete=${canDelete(group, sheet.entry, user, admin) ? () => deleteEntry(sheet.entry.id) : null} />`
             : html`<${EntryForm} group=${group} entry=${sheet.entry} repeat=${sheet.repeat}
-                onSave=${(e, every) => saveEntry(e, undefined, 'entry', null, every)} onDelete=${() => deleteEntry(sheet.entry.id)} />`}
+                onSave=${(e, every) => saveEntry(e, undefined, 'entry', null, every)}
+                onDelete=${sheet.entry && canDelete(group, sheet.entry, user, admin) ? () => deleteEntry(sheet.entry.id) : null} />`}
         <//>`}
       ${sheet?.type === 'entries' && group && html`
         <${Sheet} title="Všechny záznamy" onClose=${() => setSheet(null)}>
@@ -809,7 +815,7 @@ function App({ user, recovery }) {
         <//>`}
       ${sheet?.type === 'backups' && group && html`
         <${Sheet} title="Zálohy a export" onClose=${close}>
-          <${BackupSheet} group=${group} user=${user} onRestore=${restoreBackup} />
+          <${BackupSheet} group=${group} user=${user} onRestore=${canManage(group, user, admin) ? restoreBackup : null} />
         <//>`}
       ${sheet?.type === 'profile' && html`
         <${Sheet} title="Nastavení účtu" onClose=${close}>

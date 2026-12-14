@@ -154,7 +154,7 @@ function CatManager({ group, cats, setCats, sort, setSort }) {
 
 /* ---------- Formulář skupiny ---------- */
 
-function GroupForm({ group, profile, userId, admin, deleteLabel, onSave, onDelete, onBackups, onWho, onRec }) {
+function GroupForm({ group, profile, userId, admin, locked, deleteLabel, onSave, onDelete, onBackups, onWho, onRec }) {
   const [touch, clearDraft] = useDraft();
   const [ends, setEnds] = useState(group?.ends || '');
   // Vlastní kategorie: klíčová slova se píšou jako text oddělený čárkami.
@@ -190,7 +190,8 @@ function GroupForm({ group, profile, userId, admin, deleteLabel, onSave, onDelet
   }
 
   return html`
-    <form onSubmit=${submit} onInput=${touch} class="form">
+    <form onSubmit=${(ev) => { if (locked) return ev.preventDefault(); submit(ev); }} onInput=${touch} class="form">
+      <fieldset class="plain" disabled=${!!locked}>
       <label class="field">
         <span>Název</span>
         <input placeholder="např. Dovolená Chorvatsko" value=${name} onInput=${(e) => setName(e.target.value)} />
@@ -256,11 +257,14 @@ function GroupForm({ group, profile, userId, admin, deleteLabel, onSave, onDelet
         `)}
       </div>
       <button type="button" class="btn wide" onClick=${() => setMembers((ms) => [...ms, { id: uid(), name: '' }])}>+ Přidat člena</button>
+      </fieldset>
       ${group && userId && onWho && html`
         <button type="button" class="btn link wide" onClick=${onWho}>Jsem ve skupině někdo jiný · změnit, kdo jsem</button>`}
 
-      <button class="btn primary wide" disabled=${!!error}>${error || (group ? 'Uložit' : 'Vytvořit skupinu')}${hx()}</button>
-      ${group && onRec && html`<button type="button" class="btn wide" onClick=${onRec}>🔁 Pravidelné výdaje${group.rec?.length ? ` (${group.rec.length})` : ''}</button>`}
+      ${locked
+        ? html`<p class="muted small center">Nastavení skupiny může měnit jen ten, kdo ji založil. Své jméno a číslo účtu si upravíš v záložce Účet.</p>`
+        : html`<button class="btn primary wide" disabled=${!!error}>${error || (group ? 'Uložit' : 'Vytvořit skupinu')}${hx()}</button>`}
+      ${group && onRec && !locked && html`<button type="button" class="btn wide" onClick=${onRec}>🔁 Pravidelné výdaje${group.rec?.length ? ` (${group.rec.length})` : ''}</button>`}
       ${group && html`<button type="button" class="btn wide" onClick=${onBackups}>Zálohy a export</button>`}
       ${group && html`<button type="button" class="btn danger wide" onClick=${onDelete}>${deleteLabel}</button>`}
     </form>

@@ -10,7 +10,7 @@ import { Qr } from './qr.js';
 import { Logo, calm, hx, haptic, celebrate, Seg, ask, Select, Avatar, pickImage } from './base.js';
 
 // Číslo verze, které je vidět v záložce Účet. Zvyšuje se s každým nasazením spolu se značkou v sw.js.
-const APP_VERSION = 49;
+const APP_VERSION = 50;
 
 function downloadFile(name, text) {
   const a = document.createElement('a');
@@ -47,7 +47,7 @@ function BackupSheet({ group, user, onRestore }) {
           ${list.map((b) => html`
             <div class="item static">
               <span class="grow"><strong>${when(b.at)}</strong><small class="muted">${b.entries} záznamů</small></span>
-              <button class="btn small" onClick=${() => onRestore(b.at, when(b.at))}>Obnovit</button>
+              ${onRestore && html`<button class="btn small" onClick=${() => onRestore(b.at, when(b.at))}>Obnovit</button>`}
             </div>
           `)}
         </div>`}

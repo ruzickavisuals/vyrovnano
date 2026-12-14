@@ -200,6 +200,13 @@ const fullError = (k) => new GroupFullError(
 // Server odmítl uložení, které by najednou smazalo víc než 50 záznamů a zároveň víc než 30 % skupiny
 // (pojistka proti omylu nebo zlému úmyslu; obnova ze zálohy projde). `remote` = stav na serveru, ze kterého
 // undoDeletes vrátí smazané záznamy zpátky.
+// Server odmítl smazání cizího záznamu (smazat ho smí jen ten, kdo ho zadal, nebo kdo skupinu spravuje).
+export class ForeignDeleteError extends Error {
+  constructor(remote) {
+    super('Cizí záznam smazat nejde. Smazat ho může jen ten, kdo ho zadal, nebo kdo skupinu založil. Záznam se vrátil zpátky.');
+    this.remote = remote;
+  }
+}
 export class MassDeleteError extends Error {
   constructor(remote) {
     super('Tolik záznamů najednou smazat nejde (víc než 50 a zároveň víc než 30 % skupiny). Smazané záznamy se vrátily zpátky. ' +
@@ -478,6 +485,7 @@ export async function syncGroup(g) {
       v = await rpc('save_group', { p_gid: g.id, p_data: data, p_expected: row ? row.version : 0 });
     } catch (e) {
       if (e.reason === 'mass delete') throw new MassDeleteError(row?.data);
+      if (e.reason === 'foreign delete') throw new ForeignDeleteError(row?.data);
       throw e;
     }
     if (v > 0) {

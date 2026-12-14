@@ -553,3 +553,9 @@ export function runRecurring(g, now = today()) {
   return { ...g, rec, mu: later(g.mu), entries: [...g.entries, ...added],
     log: [...(g.log || []), ...log.filter((x) => !seen.has(x.id))].sort((a, b) => a.t - b.t).slice(-300) };
 }
+
+// Práva ve skupině (totéž hlídá server): nastavení skupiny mění jen ten, kdo ji založil, nebo správce aplikace.
+// Bez účtu a u skupiny, která ještě není na serveru, smí uživatel všechno.
+export const canManage = (g, user, admin) => !user || !g || !g.remote || !!g.owner || !!admin;
+// Záznam smí smazat ten, kdo ho zadal (u starších záznamů bez autora ten, kdo platil), a kdo smí skupinu spravovat.
+export const canDelete = (g, e, user, admin) => canManage(g, user, admin) || (!!g.me && (e.cb || e.paidBy) === g.me);

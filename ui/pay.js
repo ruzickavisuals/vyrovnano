@@ -205,7 +205,7 @@ function MovedInfo({ group, entry, other, onDelete }) {
         : `Tento dluh byl odsud převeden do skupiny „${other ? other.name : 'ke které nemáš přístup'}“, kde se připočetl.`}</p>
       <${EntryStamp} group=${group} entry=${entry} />
       <p class="hint">Převod má dvě části, v každé skupině jednu. Mazat je jde jen společně, aby dluh nikde nezmizel ani nepřibyl navíc.</p>
-      <button class="btn danger wide" onClick=${onDelete}>Zrušit převod v obou skupinách</button>
+      ${onDelete && html`<button class="btn danger wide" onClick=${onDelete}>Zrušit převod v obou skupinách</button>`}
     </div>
   `;
 }
