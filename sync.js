@@ -21,7 +21,11 @@ async function rpc(fn, body = {}) {
       lastCheck = Date.now();
       refreshMfa().catch(() => {});
     }
-    throw new Error(`Server odpověděl ${res.status}`);
+    // Důvod odmítnutí od databáze (např. 'mass delete'), aby ho šlo uživateli vysvětlit.
+    const info = await res.json().catch(() => null);
+    const err = new Error(`Server odpověděl ${res.status}`);
+    err.reason = typeof info?.message === 'string' ? info.message : '';
+    throw err;
   }
   return res.status === 204 ? null : res.json();
 }
@@ -193,6 +197,26 @@ const LIMIT_TEXT = { members: 'členů', entries: 'záznamů', rec: 'pravidelný
 const overLimit = (d) => Object.keys(LIMITS).find((k) => Array.isArray(d?.[k]) && d[k].length > LIMITS[k]) || '';
 const fullError = (k) => new GroupFullError(
   `Skupina je plná: může mít nejvýš ${LIMITS[k]} ${LIMIT_TEXT[k]}. Změny se teď na server neukládají. Smaž na tomto zařízení pár starých plateb; synchronizace se obnoví, jakmile se skupina do limitu vejde.`);
+// Server odmítl uložení, které by najednou smazalo víc než 50 záznamů a zároveň víc než 30 % skupiny
+// (pojistka proti omylu nebo zlému úmyslu; obnova ze zálohy projde). `remote` = stav na serveru, ze kterého
+// undoDeletes vrátí smazané záznamy zpátky.
+export class MassDeleteError extends Error {
+  constructor(remote) {
+    super('Tolik záznamů najednou smazat nejde (víc než 50 a zároveň víc než 30 % skupiny). Smazané záznamy se vrátily zpátky. ' +
+      'Pokud chceš skupinu vrátit do dřívějšího stavu, použij Zálohy v nastavení skupiny.');
+    this.remote = remote;
+  }
+}
+// Vrátí do skupiny záznamy, které jsou na serveru a tady jsou smazané (zruší jejich smazání).
+// Ostatní změny zůstanou a při další synchronizaci se uloží.
+export function undoDeletes(g, remote) {
+  const dead = { ...(g.dead || {}) };
+  const have = new Set(g.entries.map((e) => e.id));
+  const back = (remote?.entries || []).filter((e) => !have.has(e.id) && dead[e.id] != null && remote.dead?.[e.id] == null);
+  if (!back.length) return g;
+  for (const e of back) delete dead[e.id];
+  return { ...g, entries: [...g.entries, ...back], dead };
+}
 // Data, která sanitize musela zkrátit (přišla ze serveru větší, než umíme). Taková se nikdy neukládají zpátky.
 const truncated = new WeakMap();
 // Vrací, která položka byla oříznuta ('' = nic).
@@ -247,7 +271,10 @@ export function resolveFuture(local, remote, now = clock(), trusted = clockKnown
 // Sloučení s daty ze serveru: nejdřív se vyřeší neplatná budoucí razítka, pak běžné merge.
 export function mergeRemote(local, remote, now = clock(), trusted = clockKnown()) {
   const [l, r] = resolveFuture(local, remote, now, trusted);
-  return r ? merge(l, r) : l;
+  if (!r) return l;
+  // Historie: u stejného id vyhrává záznam ze serveru (server ho taky nepřepíše), jinak by se po podvrženém
+  // záznamu ukládalo pořád dokola.
+  return { ...merge(l, r), log: mergeLog(r.log, l.log) };
 }
 
 // strict = data k uložení: místo tichého oříznutí vyhodí GroupFullError. Bez strict (data ze serveru)
@@ -444,7 +471,15 @@ export async function syncGroup(g) {
     if (over) throw fullError(over);
     merged = { ...merged, dead: pruneDead(merged.dead) };
     if (row && canon(merged) === canon(row.data)) return { data: merged, invite: row.invite, owner: row.owner, version: row.version };
-    const v = await rpc('save_group', { p_gid: g.id, p_data: merged, p_expected: row ? row.version : 0 });
+    let v;
+    try {
+      // Obnova ze zálohy: server dostane čas zálohy, aby obnovu nepovažoval za hromadné smazání (do dat se neuloží).
+      const data = g.restoreFrom ? { ...merged, restore: g.restoreFrom } : merged;
+      v = await rpc('save_group', { p_gid: g.id, p_data: data, p_expected: row ? row.version : 0 });
+    } catch (e) {
+      if (e.reason === 'mass delete') throw new MassDeleteError(row?.data);
+      throw e;
+    }
     if (v > 0) {
       if (row) return { data: merged, invite: row.invite, owner: row.owner, version: v };
       const created = await fetchRemote(g.id);

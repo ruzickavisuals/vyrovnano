@@ -4,7 +4,7 @@ import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   merge, sanitize, canon, shared, syncGroup, checkClock, pruneDead, resolveFuture, mergeRemote, wasTruncated,
-  GroupFullError, LIMITS, DEAD_MAX,
+  GroupFullError, MassDeleteError, undoDeletes, LIMITS, DEAD_MAX,
 } from '../sync.js';
 import { clock, clockKnown, later, setClockSkew, loadClock, CLOCK_TTL, FUTURE_MAX, runRecurring, recStamp } from '../logic.js';
 
@@ -436,4 +436,85 @@ test('hodiny přenastavené po ověření: další synchronizace je hned ověř�
     // Úprava teď dostane platné razítko.
     assert.ok(later() <= realNow() + 2000);
   } finally { Date.now = realNow; }
+});
+
+// ===== Pojistka proti hromadnému smazání (server: 'mass delete') =====
+test('syncGroup: hromadné smazání server odmítne -> MassDeleteError s českou zprávou a stavem ze serveru', async () => {
+  const srv = mockServer().install();
+  srv.groups.set(GID, { data: shared(group({ entries: many(100) })), version: 1, invite: 'b'.repeat(32) });
+  // Na zařízení smazáno 60 ze 100 (náhrobky novější než záznamy).
+  const dead = Object.fromEntries(many(60).map((e) => [e.id, 5000]));
+  const local = { ...group({ entries: many(100).slice(60), dead }), remote: true };
+  const err = await syncGroup(local).then(() => null, (e) => e);
+  assert.ok(err instanceof MassDeleteError, String(err));
+  assert.match(err.message, /Tolik záznamů najednou smazat nejde/);
+  assert.equal(err.remote.entries.length, 100);
+  assert.equal(srv.groups.get(GID).data.entries.length, 100);
+  assert.equal(srv.groups.get(GID).version, 1);
+  // Vrácení: smazané záznamy zpátky, náhrobky pryč, další synchronizace projde a nic nesmaže.
+  const back = undoDeletes(local, err.remote);
+  assert.equal(back.entries.length, 100);
+  assert.deepEqual(Object.keys(back.dead), []);
+  const res = await syncGroup(back);
+  assert.equal(res.data.entries.length, 100);
+});
+
+test('syncGroup: smazat 50 záznamů projde (pod limitem)', async () => {
+  const srv = mockServer().install();
+  srv.groups.set(GID, { data: shared(group({ entries: many(100) })), version: 1, invite: 'b'.repeat(32) });
+  const dead = Object.fromEntries(many(50).map((e) => [e.id, 5000]));
+  const res = await syncGroup({ ...group({ entries: many(100).slice(50), dead }), remote: true });
+  assert.equal(res.data.entries.length, 50);
+  assert.equal(srv.groups.get(GID).data.entries.length, 50);
+});
+
+test('undoDeletes: vrací jen záznamy smazané tady, ne ty smazané i na serveru; ostatní změny zůstanou', () => {
+  const remote = { entries: [entry('a', 1), entry('b', 1)], dead: { c: 9 } };
+  const g = { ...group({ entries: [entry('n', 7)], dead: { a: 9, b: 9, c: 9 } }) };
+  const out = undoDeletes(g, { ...remote, entries: [...remote.entries, entry('c', 1)] });
+  assert.deepEqual(out.entries.map((e) => e.id).sort(), ['a', 'b', 'n']);
+  assert.deepEqual(out.dead, { c: 9 });
+  assert.equal(undoDeletes(g, { entries: [entry('n', 7)] }), g);
+});
+
+test('rpc: jiná chyba serveru zůstane obecnou chybou (ne MassDeleteError)', async () => {
+  const srv = mockServer().install();
+  srv.groups.set(GID, { data: shared(group({ entries: many(3) })), version: 1, invite: 'b'.repeat(32) });
+  const orig = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => (/save_group$/.test(url)
+    ? { ok: false, status: 400, json: async () => ({ code: 'P0001', message: 'forbidden' }) } : orig(url, opts));
+  const err = await syncGroup({ ...group({ entries: [...many(3), entry('x', 9000)] }), remote: true }).then(() => null, (e) => e);
+  assert.ok(err && !(err instanceof MassDeleteError));
+  assert.equal(err.reason, 'forbidden');
+  assert.match(err.message, /Server odpověděl 400/);
+});
+
+test('syncGroup: obnova ze zálohy pošle čas zálohy, server ji pustí přes limit a značku neuloží', async () => {
+  const srv = mockServer().install();
+  const at = '2026-12-14T10:15:00.123456+00:00';
+  srv.groups.set(GID, { data: shared(group({ entries: many(160) })), version: 1, invite: 'b'.repeat(32) });
+  srv.backups.set(`${GID}|${at}`, shared(group({ entries: many(100) })));
+  // Obnova: 60 záznamů přidaných po záloze je smazaných (60 > 50 a 37 % skupiny).
+  const dead = Object.fromEntries(many(160).slice(100).map((e) => [e.id, 9000]));
+  const g = { ...group({ entries: many(100, 9000), dead }), remote: true, restoreFrom: at };
+  const res = await syncGroup(g);
+  assert.equal(res.data.entries.length, 100);
+  assert.equal(srv.saves().at(-1).body.p_data.restore, at);
+  assert.equal(srv.groups.get(GID).data.restore, undefined);
+  assert.equal(srv.groups.get(GID).data.entries.length, 100);
+});
+
+test('syncGroup: značka obnovy s neexistující zálohou nepomůže -> mass delete', async () => {
+  const srv = mockServer().install();
+  srv.groups.set(GID, { data: shared(group({ entries: many(160) })), version: 1, invite: 'b'.repeat(32) });
+  const dead = Object.fromEntries(many(160).slice(100).map((e) => [e.id, 9000]));
+  const g = { ...group({ entries: many(100, 9000), dead }), remote: true, restoreFrom: '2020-01-01T00:00:00+00:00' };
+  await assert.rejects(() => syncGroup(g), MassDeleteError);
+});
+
+test('mergeRemote: u stejného id v historii vyhrává záznam ze serveru (jako na serveru)', () => {
+  const remote = shared(group({ log: [{ id: 'L1', t: 1000, n: 'A', a: 'add', text: 'původní' }] }));
+  const local = shared(group({ log: [{ id: 'L1', t: 1000, n: 'A', a: 'add', text: 'PŘEPSANÉ' }, { id: 'L2', t: 2000, n: 'A', a: 'add', text: 'nový' }] }));
+  const m = mergeRemote(local, remote);
+  assert.deepEqual(m.log.map((l) => l.text), ['původní', 'nový']);
 });

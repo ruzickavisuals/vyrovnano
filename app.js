@@ -1,6 +1,6 @@
 import { html, render, useState, useEffect, useRef } from './vendor/preact-htm.js';
 import { cat, catOf, registerCats, applyCats, setCatGroup, CURRENCIES, uid, today, fmt, debtMove, dateLabel, seed, nextDue, runRecurring, clock, later } from './logic.js';
-import { syncEnabled, shared, canon, sanitize, sig, LOG_MAX, deleteReceipts, listRemote, joinRemote, leaveRemote, resetInvite, kickRemote, remoteVersion, deleteAccount, syncGroup, mergeRemote, GroupFullError, getBackup, isAdmin, savePushSub, deletePushSub } from './sync.js';
+import { syncEnabled, shared, canon, sanitize, sig, LOG_MAX, deleteReceipts, listRemote, joinRemote, leaveRemote, resetInvite, kickRemote, remoteVersion, deleteAccount, syncGroup, mergeRemote, GroupFullError, MassDeleteError, undoDeletes, getBackup, isAdmin, savePushSub, deletePushSub } from './sync.js';
 import { getSession, onAuthChange, signOut, consumeUrl, refreshMfa } from './auth.js';
 import { parseSettleUp, decodeText } from './import.js';
 import { pushState, pausePush, resumePush, notifyGroup } from './push.js';
@@ -222,10 +222,13 @@ function App({ user, recovery }) {
           try { local = sanitize(shared(x), true); } catch { return gs; }
           // Razítka „z budoucnosti“ (zařízení se špatnými hodinami) prohrají s platnou verzí ze serveru.
           const m = mergeRemote(local, res.data);
-          const same = canon(m) === canon(local) && x.invite === res.invite && x.owner === res.owner && x.remote;
+          // Obnova ze zálohy je uložená: značka pro server už není potřeba.
+          const restored = !!x.restoreFrom && x.restoreFrom === g.restoreFrom;
+          const same = canon(m) === canon(local) && x.invite === res.invite && x.owner === res.owner && x.remote && !restored;
           // Beze změny vracíme tentýž seznam, takže se nic nepřekresluje ani znovu neukládá.
           if (same) return gs;
           const next = withMe({ ...x, ...m, invite: res.invite, owner: res.owner, remote: true });
+          if (restored) delete next.restoreFrom;
           return gs.map((g) => (g.id === id ? next : g));
         });
       }
@@ -235,6 +238,17 @@ function App({ user, recovery }) {
       // Plná skupina se sama nespraví: řekneme to (jednou za spuštění aplikace), jinak by se změny tiše neukládaly.
       if (e instanceof GroupFullError && fullWarned.current[id] !== e.message) {
         fullWarned.current[id] = e.message;
+        notify(e.message);
+      }
+      // Hromadné smazání server odmítl: smazané záznamy vrátíme, jinak by se skupina už nikdy neuložila.
+      if (e instanceof MassDeleteError) {
+        setGroups((gs) => gs.map((x) => {
+          if (x.id !== id) return x;
+          const back = undoDeletes(x, e.remote);
+          if (!back.restoreFrom) return back;
+          const { restoreFrom, ...rest } = back;
+          return rest;
+        }));
         notify(e.message);
       }
     } finally {
@@ -639,6 +653,8 @@ function App({ user, recovery }) {
       for (const m of group.members) if (m.uid && !members.some((x) => x.id === m.id)) members.push(m);
       putGroup(withMe({
         ...logged(group, 'restore', `skupina obnovena ze zálohy (${label})`), name: data.name, emoji: data.emoji, color: data.color, members, dead, mu: now,
+        // Čas zálohy jde při synchronizaci na server (smí pak odebrat záznamy přidané po záloze); po uložení se smaže.
+        restoreFrom: at,
         entries: data.entries.map((e) => ({ ...e, u: now })),
       }));
     } catch {

@@ -1,13 +1,17 @@
 // Vyrovnáno – rozesílání notifikací (Supabase Edge Function „notify“).
 // GET  → vrátí veřejný klíč pro přihlášení zařízení k odběru.
-// POST → { group_id, title, body } pošle zprávu ostatním členům skupiny.
+// POST → { group_id, body, type, involved } pošle zprávu ostatním členům skupiny. Nadpis (ikona a název skupiny)
+// a jméno odesílatele doplní server z databáze; z textu odstraní odkazy (viz text.ts). Nejvýš 20 zpráv za minutu
+// a 300 za den na uživatele (notify_allow), jinak 429.
 // Volat ji smí jen přihlášený uživatel a posílat jen do skupin, kde je sám členem.
+// Plánovač databáze (x-cron-key): denní připomínky, nebo { task: 'receipts', dry } = úklid osiřelých účtenek.
 // Klíče pro odesílání si funkce vygeneruje při prvním spuštění a uloží do tabulky
 // app_secrets, kam nemá přístup nikdo kromě serveru.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { withSupabase } from "jsr:@supabase/server@^1";
 import webpush from "npm:web-push@3.6.7";
 import { allRows, allUsers, chunks, inChunks } from "./paging.ts";
+import { buildBody, cleanText, groupTitle, sameSecret, senderName } from "./text.ts";
 
 // Starší verze aplikace posílají text bez ikony. Doplníme ji tady, aby zprávy vypadaly stejně
 // bez ohledu na to, jakou verzi má odesílatel. Text, který ikonou už začíná, necháme být.
@@ -254,6 +258,37 @@ async function daily(admin: any, keys: { publicKey: string; privateKey: string }
   return { today, ...count, devices: subs.length, sent };
 }
 
+/* ---------- Úklid osiřelých účtenek ---------- */
+// Soubory v úložišti „uctenky“ starší než 7 dní, na které neodkazuje žádný záznam ve skupině ani v její záloze
+// (nebo jejichž skupina už neexistuje). Vybírá je databáze (receipt_orphans), po stránkách podle jména.
+// dry = jen spočítá a ukáže vzorek. Mazat se musí přes úložiště: smazání řádku v tabulce by soubor nechalo ležet.
+const RECEIPTS_MAX = 5000; // víc najednou nemažeme; zbytek příště
+// deno-lint-ignore no-explicit-any
+async function receipts(admin: any, dry: boolean) {
+  let after = "";
+  let found = 0, groupGone = 0, removed = 0;
+  const sample: string[] = [];
+  while (found < RECEIPTS_MAX) {
+    const { data, error } = await admin.rpc("receipt_orphans", { p_after: after, p_limit: 500 });
+    if (error) throw error;
+    const rows = (data ?? []) as { name: string; group_exists: boolean }[];
+    if (!rows.length) break;
+    found += rows.length;
+    groupGone += rows.filter((r) => !r.group_exists).length;
+    for (const r of rows) if (sample.length < 20) sample.push(r.name);
+    if (!dry) {
+      for (const part of chunks(rows.map((r) => r.name), 100)) {
+        const { error: e } = await admin.storage.from("uctenky").remove(part);
+        if (e) throw e;
+        removed += part.length;
+      }
+    }
+    after = rows[rows.length - 1].name;
+  }
+  console.log(JSON.stringify({ task: "receipts", dry, found, groupGone, removed }));
+  return { task: "receipts", dry, found, groupGone, removed, sample };
+}
+
 export default {
   fetch: withSupabase({ auth: ["user", "none"] }, async (req, ctx) => {
     try {
@@ -307,10 +342,11 @@ export default {
         const a = ctx.supabaseAdmin;
         const { data: c } = await a.from("app_secrets").select("value").eq("name", "cron").maybeSingle();
         const want = (c?.value as { key?: string } | null)?.key;
-        if (!want || want.length < 32 || want !== cronKey) return Response.json({ error: "unauthorized" }, { status: 401 });
+        if (!want || want.length < 32 || !(await sameSecret(cronKey, want))) return Response.json({ error: "unauthorized" }, { status: 401 });
+        const b = await req.json().catch(() => ({}));
+        if (b.task === "receipts") return Response.json(await receipts(a, b.dry !== false));
         const { data: v } = await a.from("app_secrets").select("value").eq("name", "vapid").maybeSingle();
         if (!v) return Response.json({ people: 0, sent: 0 });
-        const b = await req.json().catch(() => ({}));
         return Response.json(await daily(a, v.value, String(b.only ?? ""), b.dry === true, String(b.force ?? "")));
       }
       const me = ctx.userClaims?.id;
@@ -339,6 +375,10 @@ export default {
         if (error || !members?.length) return Response.json({ error: "forbidden" }, { status: 403 });
         others = (members as string[]).filter((id) => id !== me);
       }
+      // Omezení počtu (i zkušebních zpráv): databáze zprávu rovnou započítá.
+      const { data: allowed, error: limitError } = await admin.rpc("notify_allow", { p_user: me });
+      if (limitError) throw limitError;
+      if (allowed !== true) return Response.json({ error: "too many notifications" }, { status: 429 });
       if (body.test !== true) {
         // Každý si volí, co mu má chodit. Výchozí je „jen co se mě týká“.
         const type = String(body.type ?? "entry");
@@ -357,20 +397,18 @@ export default {
       if (!subs?.length) return Response.json({ sent: 0 });
 
       webpush.setVapidDetails("https://ruzickavisuals.github.io/vyrovnano/", keys.publicKey, keys.privateKey);
-      // Nadpis: název skupiny s její ikonou (starší verze aplikace posílají jen název).
-      let title = String(body.title ?? "Vyrovnáno");
-      if (body.test !== true && plain(title)) {
-        try {
-          const { data: g } = await admin.from("groups").select("emoji:data->>emoji").eq("id", gid).maybeSingle();
-          const emoji = (g as { emoji?: string } | null)?.emoji;
-          if (emoji) title = `${emoji} ${title}`;
-        } catch (_) { /* bez ikony */ }
+      // Nadpis a jméno odesílatele jen z databáze, nikdy od aplikace (title z požadavku se ignoruje).
+      let title = "Vyrovnáno";
+      let text = cleanText(body.body).slice(0, 240);
+      if (body.test !== true) {
+        const type = String(body.type ?? "entry");
+        const { data: g, error: groupError } = await admin.from("groups")
+          .select("name:data->>name,emoji:data->>emoji,members:data->members").eq("id", gid).maybeSingle();
+        if (groupError) throw groupError;
+        title = groupTitle(g);
+        text = buildBody(decorate(cleanText(body.body), type), type, senderName(g, me));
       }
-      const payload = JSON.stringify({
-        title: title.slice(0, 80),
-        body: decorate(String(body.body ?? ""), String(body.type ?? "entry")).slice(0, 240),
-        tag: gid,
-      });
+      const payload = JSON.stringify({ title, body: text, tag: gid });
       let sent = 0;
       let failed = "";
       const dead: string[] = [];
@@ -387,7 +425,9 @@ export default {
       if (dead.length) await admin.from("push_subscriptions").delete().in("endpoint", dead);
       return Response.json({ sent, devices: subs.length, ...(failed ? { failed } : {}) });
     } catch (e) {
-      return Response.json({ error: String((e as Error).message ?? e) }, { status: 500 });
+      // Podrobnosti jen do logu funkce, ven obecná chyba.
+      console.error(e);
+      return Response.json({ error: "server error" }, { status: 500 });
     }
   }),
 };

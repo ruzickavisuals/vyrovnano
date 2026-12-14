@@ -64,7 +64,7 @@ Přihlášení přes Google funguje jen z adres povolených v Supabase (Authenti
 | `vendor/preact-htm.js` | Preact a htm, přibalené, žádné CDN |
 | `supabase.sql` | Kompletní schéma databáze (tabulky, RLS, funkce, plánované úlohy) |
 | `supabase/migrace/` | Jednotlivé změny schématu podle data |
-| `supabase/functions/notify/` | Edge Function pro rozesílání notifikací |
+| `supabase/functions/notify/` | Edge Function pro rozesílání notifikací a úklid osiřelých účtenek (`paging.ts` čtení po stránkách, `text.ts` texty notifikací) |
 | `privacy.html` | Zásady ochrany soukromí |
 | `tests/` | Automatické testy (`node --test tests/`); do aplikace ani do `sw.js` nepatří |
 | `package.json` | Jen kvůli testům (ES moduly); aplikace žádné balíčky nepoužívá |
@@ -97,12 +97,18 @@ Projekt: `pfikocjcjleshidgwapi`. Přístup do administrace má jen Filip a musí
 - **Schéma** se mění v SQL editoru v administraci. Každou změnu ulož jako nový soubor do `supabase/migrace/` a promítni do `supabase.sql`.
 - **Pořadí nasazení:** nejdřív migrace v SQL editoru (a případně Edge Function), teprve potom push aplikace do `main`. Nová verze aplikace počítá s funkcemi z migrace.
 - **Edge Function `notify`** se nasazuje z administrace (Edge Functions → notify → Deploy). Klíče pro Web Push si generuje sama a ukládá do tabulky `app_secrets`.
-- **Úložiště `uctenky`** je soukromé. K souborům se dostanou jen členové skupiny, kontroluje to funkce `can_use_receipt`.
-- **Zálohy v databázi** běží přes `pg_cron` každých 15 minut (`backup_groups`).
+- **Úložiště `uctenky`** je soukromé. K souborům se dostanou jen členové skupiny, kontroluje to funkce `can_use_receipt`. Cesta k souboru musí mít přesně tvar, který vytváří aplikace (`<id skupiny>/<jméno>.jpg|png|webp|pdf`, malými písmeny; `receipt_gid`). Smazat soubor smí jen ten, kdo ho nahrál, nebo vlastník skupiny (`can_delete_receipt`). Skupina má nejvýš 500 souborů a 300 MB (`can_upload_receipt`).
+- **Úklid účtenek:** soubory starší než 30 dní, na které neodkazuje žádný záznam ani záloha skupiny, vybírá `receipt_orphans` a maže funkce `notify` (`{ "task": "receipts", "dry": false }`). Denní úloha `vyrovnano-uklid-uctenek` zatím běží jen na zkoušku (`cleanup_receipts(true)`): výsledek je v logu funkce `notify`. Ostré mazání zapne správce v SQL editoru: `select cron.schedule('vyrovnano-uklid-uctenek', '30 3 * * *', 'select public.cleanup_receipts(false)');`
+- **Zálohy v databázi** běží přes `pg_cron` každých 15 minut (`backup_groups`). Ta zároveň maže záznamy o uloženích (`group_audit`) starší než 180 dní a záznamy notifikací (`notify_log`) starší než 2 dny.
+- **Záznam o uloženích** (`group_audit`): server po každém uložení skupiny zapíše, kdo uložil a kolik záznamů přibylo, ubylo a změnilo se (u smazaných i jejich id). Členové ho čtou přes `list_audit` (zatím bez obrazovky v aplikaci).
+- **Notifikace od uživatelů:** nejvýš 20 za minutu a 300 za den na uživatele (`notify_allow`), jinak funkce vrátí 429. Nadpis a jméno odesílatele skládá server z dat skupiny; text od aplikace zbaví odkazů.
 
 ### Pravidla, která je potřeba zachovat
 
 - Cizí číslo účtu smí měnit jen administrátor. Uživatel mění jen své vlastní.
+- Administrátor má práva správce jen po přihlášení s dvoufázovým ověřením (aal2). Bez něj je jako běžný uživatel.
+- Historie úprav ve skupině se jen doplňuje: server ji při uložení sloučí s uloženou, takže starý záznam nikdo nesmaže ani nepřepíše.
+- Jedno uložení nesmí smazat víc než 50 záznamů a zároveň víc než 30 % skupiny (server vrátí `mass delete`, aplikace smazané záznamy vrátí a vysvětlí proč). Výjimka je výslovná obnova ze zálohy: aplikace při ní pošle čas zálohy (`restore` v datech, server ho neukládá) a výsledek musí obsahovat všechny záznamy té zálohy. Starší verze aplikace čas neposílají, takže u nich velká obnova skončí odmítnutím.
 - Administrátor v aplikaci nevidí cizí skupiny.
 - Platba přes QR kód nenese předvyplněnou zprávu.
 - Data skupiny se při ukládání nikdy neořezávají. Skupina přes limit (5000 záznamů, 100 členů, 50 pravidelných plateb, 30 kategorií) se přestane synchronizovat a aplikace ukáže „Skupina je plná“; po smazání pár starých plateb na zařízení se synchronizace sama obnoví.
@@ -112,7 +118,6 @@ Projekt: `pfikocjcjleshidgwapi`. Přístup do administrace má jen Filip a musí
 
 - Skutečná data uživatelů. Ta jsou jen v Supabase.
 - Zálohovací a kontrolní skripty z Filipova Macu (`~/.config/vyrovnano/`) a šifrovací klíč k zálohám.
-- Automatické testy. Projekt žádné nemá, změny se ověřují ručně v prohlížeči.
 
 ## Kontrola po změně
 
