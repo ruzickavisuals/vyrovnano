@@ -2,7 +2,7 @@
 // tady řešíme slučování změn z více zařízení a kontrolu toho, co ze serveru přišlo.
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { refreshMfa, accessToken } from './auth.js';
-import { today } from './logic.js';
+import { today, clock, clockKnown, clockJumped, setClockSkew, FUTURE_MAX, recStamp } from './logic.js';
 
 export const syncEnabled = !!(SUPABASE_URL && SUPABASE_KEY);
 
@@ -58,8 +58,11 @@ export function mergeLog(a = [], b = []) {
 
 // Sloučí dvě verze skupiny tak, aby se neztratila změna z žádného zařízení:
 // záznamy se párují podle id a vyhrává novější úprava; smazané si pamatujeme v `dead`.
+// Výsledek nezávisí na pořadí (merge(a, b) = merge(b, a)): při shodném razítku rozhodne obsah, ne to, kdo byl první.
+const settings = (g) => canon({ name: g.name, emoji: g.emoji, color: g.color, currency: g.currency, members: g.members,
+  rec: g.rec, ends: g.ends, cats: g.cats, catx: g.catx });
 export function merge(a, b) {
-  const meta = (b.mu || 0) > (a.mu || 0) ? b : a;
+  const meta = (b.mu || 0) > (a.mu || 0) || ((b.mu || 0) === (a.mu || 0) && settings(b) > settings(a)) ? b : a;
   const other = meta === a ? b : a;
   const dead = { ...(a.dead || {}) };
   for (const k in b.dead || {}) dead[k] = Math.max(dead[k] || 0, b.dead[k]);
@@ -67,7 +70,7 @@ export function merge(a, b) {
   const byId = new Map();
   for (const e of [...a.entries, ...b.entries]) {
     const cur = byId.get(e.id);
-    if (!cur || (e.u || 0) > (cur.u || 0)) byId.set(e.id, e);
+    if (!cur || (e.u || 0) > (cur.u || 0) || ((e.u || 0) === (cur.u || 0) && canon(e) > canon(cur))) byId.set(e.id, e);
   }
   const entries = [...byId.values()]
     .filter((e) => !(dead[e.id] >= (e.u || 0)))
@@ -98,6 +101,11 @@ const num = (v) => (Number.isFinite(v) ? v : 0);
 const cur = (v) => (/^[A-Z]{3}$/.test(v) ? v : 'CZK');
 const okUuid = (v) => (typeof v === 'string' && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(v) ? v : undefined);
 const GROUP_COLORS = ['teal', 'blue', 'indigo', 'violet', 'pink', 'red', 'orange', 'amber', 'green', 'slate'];
+// Nezměněný automatický pravidelný záznam ze starší verze aplikace má razítko 8:00 UTC v den termínu – ráno
+// „v budoucnosti“, takže by přebilo i ruční smazání. Převedeme ho na nové pevné razítko (recStamp); všechna
+// zařízení to udělají stejně, takže se záznam nezdvojí (stejné id) a smazaný se nevrátí.
+const legacyRec = (e, date) => (okId(e.rid) && e.id === `${e.rid}-${date.replace(/-/g, '')}` && e.u === Date.parse(date + 'T08:00:00Z')
+  ? recStamp(date) : num(e.u));
 const okAvatar = (v) =>
   typeof v === 'string' && v.length < 60000 && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(v) ? v : undefined;
 
@@ -173,10 +181,83 @@ export async function deleteReceipts(files) {
   } catch {}
 }
 
-export function sanitize(d) {
+/* ---------- Limity velikosti skupiny ---------- */
+// Server pustí skupinu nejvýš do 1 MB; tyhle počty tomu zhruba odpovídají.
+export const LIMITS = { members: 100, entries: 5000, rec: 50, cats: 30 };
+// Smazané záznamy (`dead`) si pamatujeme, aby je zařízení, které bylo offline, nevrátilo zpátky.
+// Podle stáří je nezapomínáme (skupina z výletu se klidně otevře po půl roce); držíme nejvýš DEAD_MAX nejnovějších.
+export const DEAD_MAX = 5000;
+export class GroupFullError extends Error {}
+const LIMIT_TEXT = { members: 'členů', entries: 'záznamů', rec: 'pravidelných plateb', cats: 'vlastních kategorií' };
+// Která položka je přes limit (nebo '' když nic).
+const overLimit = (d) => Object.keys(LIMITS).find((k) => Array.isArray(d?.[k]) && d[k].length > LIMITS[k]) || '';
+const fullError = (k) => new GroupFullError(
+  `Skupina je plná: může mít nejvýš ${LIMITS[k]} ${LIMIT_TEXT[k]}. Změny se teď na server neukládají. Smaž na tomto zařízení pár starých plateb; synchronizace se obnoví, jakmile se skupina do limitu vejde.`);
+// Data, která sanitize musela zkrátit (přišla ze serveru větší, než umíme). Taková se nikdy neukládají zpátky.
+const truncated = new WeakMap();
+// Vrací, která položka byla oříznuta ('' = nic).
+export const wasTruncated = (d) => (d && truncated.get(d)) || '';
+
+// Ponechá jen platná razítka smazání, a když jich je moc, nechá ty nejnovější podle času (ne podle pořadí, v jakém přibyla).
+export function pruneDead(dead) {
+  let list = Object.entries(dead || {}).filter(([k, v]) => okId(k) && Number.isFinite(v));
+  if (list.length > DEAD_MAX) list = list.sort((x, y) => y[1] - x[1] || (x[0] < y[0] ? -1 : 1)).slice(0, DEAD_MAX);
+  return Object.fromEntries(list);
+}
+
+// Razítka z budoucnosti (víc než FUTURE_MAX napřed – zařízení se špatnými hodinami) jsou neplatná.
+// Nikdy je nesrovnáváme na „teď“, když existuje platná verze téhož záznamu: tím by stará verze vypadala jako čerstvá.
+// Pravidlo pro každý záznam (u), smazání (dead) i nastavení skupiny (mu), na obou stranách stejně:
+//  - druhá strana má téhož id s platným razítkem → neplatná položka se zahodí (vyhraje platná verze),
+//  - druhá strana ho nemá (nebo také jen neplatně) → razítko se srovná na `now`.
+// Stejné pravidlo uplatňuje server (fix_future v supabase.sql) proti tomu, co má uložené.
+// Jen s hodinami ověřenými proti serveru (trusted): jinak by zařízení s hodinami pozadu zahodilo platné cizí úpravy.
+// Bez ověření se slučuje jako dřív a data chrání server.
+export function resolveFuture(local, remote, now = clock(), trusted = clockKnown()) {
+  if (!trusted) return [local, remote];
+  const bad = (v) => Number.isFinite(v) && v > now + FUTURE_MAX;
+  const valid = (d) => {
+    const ids = new Set();
+    if (!d) return ids;
+    for (const e of d.entries) if (!bad(e.u)) ids.add(e.id);
+    for (const k in d.dead || {}) if (!bad(d.dead[k])) ids.add(k);
+    return ids;
+  };
+  const fix = (side, other, ok) => {
+    let changed = false;
+    const entries = [];
+    for (const e of side.entries) {
+      if (!bad(e.u)) entries.push(e);
+      else { changed = true; if (!ok.has(e.id)) entries.push({ ...e, u: now }); }
+    }
+    const dead = {};
+    for (const k in side.dead || {}) {
+      const v = side.dead[k];
+      if (!bad(v)) dead[k] = v;
+      else { changed = true; if (!ok.has(k)) dead[k] = now; }
+    }
+    let mu = side.mu;
+    // Neplatné mu: s platnou druhou stranou prohraje (0 = nastavení skupiny se vezme odtamtud), jinak „teď“.
+    if (bad(mu)) { changed = true; mu = other && !bad(other.mu) ? 0 : now; }
+    return changed ? { ...side, entries, dead, mu } : side;
+  };
+  const okLocal = valid(local), okRemote = valid(remote);
+  return [fix(local, remote, okRemote), remote ? fix(remote, local, okLocal) : remote];
+}
+// Sloučení s daty ze serveru: nejdřív se vyřeší neplatná budoucí razítka, pak běžné merge.
+export function mergeRemote(local, remote, now = clock(), trusted = clockKnown()) {
+  const [l, r] = resolveFuture(local, remote, now, trusted);
+  return r ? merge(l, r) : l;
+}
+
+// strict = data k uložení: místo tichého oříznutí vyhodí GroupFullError. Bez strict (data ze serveru)
+// se přebytek ořízne kvůli bezpečnosti, ale výsledek se označí a syncGroup ho neuloží.
+export function sanitize(d, strict = false) {
   if (!d || typeof d !== 'object' || !Array.isArray(d.members) || !Array.isArray(d.entries)) {
     throw new Error('Poškozená data skupiny');
   }
+  const over = overLimit(d);
+  if (over && strict) throw fullError(over);
   const members = d.members.slice(0, 100)
     .filter((m) => m && okId(m.id))
     .map((m) => ({ id: m.id, name: str(m.name, 60) || '?', iban: str(m.iban, 50) || undefined, avatar: okAvatar(m.avatar), uid: okUuid(m.uid),
@@ -184,6 +265,7 @@ export function sanitize(d) {
   const ids = new Set(members.map((m) => m.id));
   const entries = d.entries.slice(0, 5000)
     .filter((e) => e && okId(e.id) && ids.has(e.paidBy) && e.parts && typeof e.parts === 'object')
+    .map((e) => ({ ...e, date: /^\d{4}-\d{2}-\d{2}$/.test(e.date) ? e.date : today() }))
     .map((e) => ({
       id: e.id,
       kind: ['transfer', 'income'].includes(e.kind) ? e.kind : 'expense',
@@ -195,8 +277,8 @@ export function sanitize(d) {
       mode: ['equal', 'shares', 'exact'].includes(e.mode) ? e.mode : 'equal',
       parts: Object.fromEntries(Object.entries(e.parts).filter(([k, v]) => ids.has(k) && Number.isFinite(v) && v > 0)),
       category: str(e.category, 20),
-      date: /^\d{4}-\d{2}-\d{2}$/.test(e.date) ? e.date : today(),
-      u: num(e.u),
+      date: e.date,
+      u: legacyRec(e, e.date),
       // kdy a kým byl záznam zadán (u starších záznamů chybí)
       c: num(e.c) > 0 ? Math.round(e.c) : undefined,
       cb: okId(e.cb) && ids.has(e.cb) ? e.cb : undefined,
@@ -247,19 +329,18 @@ export function sanitize(d) {
     const sMode = ['abc', 'pop'].includes(d.catx.s) ? d.catx.s : undefined;
     if (o.length || sMode || Object.keys(b).length) catx = { o: o.length ? o : undefined, s: sMode, b: Object.keys(b).length ? b : undefined };
   }
-  const dead = {};
-  if (d.dead && typeof d.dead === 'object') {
-    for (const [k, v] of Object.entries(d.dead).slice(0, 5000)) if (okId(k) && Number.isFinite(v)) dead[k] = v;
-  }
+  const dead = pruneDead(d.dead && typeof d.dead === 'object' ? d.dead : {});
   const seen = new Set();
   const log = (Array.isArray(d.log) ? d.log : [])
     .filter((l) => l && okId(l.id) && Number.isFinite(l.t) && l.t > 0 && !seen.has(l.id) && seen.add(l.id))
     .map((l) => ({ id: l.id, t: Math.round(l.t), by: okId(l.by) ? l.by : undefined, n: str(l.n, 60),
       a: LOG_ACTS.includes(l.a) ? l.a : 'edit', text: str(l.text, 300) }))
     .sort(logOrder).slice(-LOG_MAX);
-  return { name: str(d.name, 80) || 'Skupina', emoji: str(d.emoji, 16) || '👥',
+  const out = { name: str(d.name, 80) || 'Skupina', emoji: str(d.emoji, 16) || '👥',
     color: GROUP_COLORS.includes(d.color) ? d.color : undefined, currency: cur(d.currency), members, entries, dead, mu: num(d.mu), log,
     rec: rec.length ? rec : undefined, ends: isDate(d.ends) ? d.ends : undefined, cats: cats.length ? cats : undefined, catx };
+  if (over) truncated.set(out, over);
+  return out;
 }
 
 // Otisk sdílené části skupiny – podle něj poznáme, jestli je co synchronizovat.
@@ -320,14 +401,48 @@ export async function getBackup(gid, at) {
   return data ? sanitize(data) : null;
 }
 
+// Rozdíl hodin zařízení proti serveru: po úspěchu znovu za 6 hodin, po neúspěchu zkusíme za 5 minut.
+// Když serverová funkce ještě neexistuje nebo neodpoví, nic se neděje: hodiny zůstanou neověřené,
+// slučuje se jako dřív a budoucí razítka ohlídá server.
+// Přenastavené hodiny zařízení (clockJumped) se ověří hned, bez čekání na plánovaný termín. Dosavadní rozdíl
+// se do té doby nezahazuje: skok může způsobit i spánek zařízení a bez připojení je poslední ověřený rozdíl nejlepší odhad.
+let clockNext = 0;
+export async function checkClock(force = false) {
+  if (clockJumped()) force = true;
+  if (!force && Date.now() < clockNext) return;
+  clockNext = Date.now() + 5 * 60000;
+  try {
+    const t0 = Date.now();
+    const server = Number(await rpc('server_time'));
+    const t1 = Date.now();
+    if (!Number.isFinite(server) || server <= 0) return;
+    // Odchylky do pár sekund (zpoždění sítě) neřešíme.
+    const d = server - (t0 + t1) / 2;
+    setClockSkew(Math.abs(d) > 5000 ? d : 0);
+    clockNext = Date.now() + 6 * 3600e3;
+  } catch {}
+}
+
+// Návrat do aplikace: když se mezitím přenastavily hodiny, hned je znovu ověříme.
+if (syncEnabled && typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkClock().catch(() => {}); });
+}
+
 // Stáhne aktuální stav, sloučí s lokálním a případně nahraje.
 // Vrací { data, invite, owner }, nebo { gone: true } když ke skupině už nemám přístup.
+// Nikdy neuloží méně, než přečetl: skupinu přes limit neořízne, ale vyhodí GroupFullError.
 export async function syncGroup(g) {
+  await checkClock();
   for (let attempt = 0; attempt < 4; attempt++) {
     const row = await fetchRemote(g.id);
     if (!row && g.remote) return { gone: true };
-    const local = sanitize(shared(g));
-    const merged = row ? merge(local, row.data) : local;
+    const local = sanitize(shared(g), true);
+    const cut = row ? wasTruncated(row.data) : '';
+    if (cut) throw fullError(cut);
+    let merged = mergeRemote(local, row?.data);
+    const over = overLimit(merged);
+    if (over) throw fullError(over);
+    merged = { ...merged, dead: pruneDead(merged.dead) };
     if (row && canon(merged) === canon(row.data)) return { data: merged, invite: row.invite, owner: row.owner, version: row.version };
     const v = await rpc('save_group', { p_gid: g.id, p_data: merged, p_expected: row ? row.version : 0 });
     if (v > 0) {

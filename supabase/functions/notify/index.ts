@@ -7,6 +7,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { withSupabase } from "jsr:@supabase/server@^1";
 import webpush from "npm:web-push@3.6.7";
+import { allRows, allUsers, chunks, inChunks } from "./paging.ts";
 
 // Starší verze aplikace posílají text bez ikony. Doplníme ji tady, aby zprávy vypadaly stejně
 // bez ohledu na to, jakou verzi má odesílatel. Text, který ikonou už začíná, necháme být.
@@ -26,6 +27,27 @@ function decorate(text: string, type: string): string {
     : "🧾";
   return `${icon} ${text}`;
 }
+
+/* ---------- Čtení po stránkách podle klíče (viz paging.ts) ---------- */
+// Skupina může mít až 1 MB dat, proto u skupin menší stránka.
+const GROUP_PAGE = 100;
+type Link = { group_id: string; user_id: string };
+// deno-lint-ignore no-explicit-any
+const afterId = (q: any, after: { id: string } | null, n: number) => {
+  q = q.order("id").limit(n);
+  return after ? q.gt("id", after.id) : q;
+};
+// deno-lint-ignore no-explicit-any
+const afterUser = (q: any, after: { user_id: string } | null, n: number) => {
+  q = q.order("user_id").limit(n);
+  return after ? q.gt("user_id", after.user_id) : q;
+};
+// Vazby člen–skupina: klíč je dvojice (group_id, user_id).
+// deno-lint-ignore no-explicit-any
+const afterLink = (q: any, after: Link | null, n: number) => {
+  q = q.order("group_id").order("user_id").limit(n);
+  return after ? q.or(`group_id.gt.${after.group_id},and(group_id.eq.${after.group_id},user_id.gt.${after.user_id})`) : q;
+};
 
 /* ---------- Automatické připomínky ---------- */
 // Stejný výpočet jako v aplikaci (logic.js): podíly na haléř přesně, zůstatky a návrh plateb.
@@ -120,13 +142,21 @@ const OVERDUE_DAYS = [30, 45, 60, 90];
 async function daily(admin: any, keys: { publicKey: string; privateKey: string }, only: string, dry: boolean, force: string) {
   const today = pragueToday();
   const dom = Number(today.slice(8, 10));
-  const { data: groups } = await admin.from("groups").select("id,data");
-  const { data: links } = await admin.from("group_members").select("group_id,user_id");
+  // Všechno po stránkách (jinak by databáze vrátila jen prvních 1000 řádků); chyba čtení = výjimka, nic se nepošle.
+  const groups = await allRows<{ id: string; data: unknown }>((after, n) => afterId(admin.from("groups").select("id,data"), after, n), GROUP_PAGE);
+  const links = await allRows<Link>((after, n) => afterLink(admin.from("group_members").select("group_id,user_id"), after, n));
+  // Kdo má přístup ke které skupině – jednou předem, ne procházením všech vazeb u každé skupiny.
+  const usersOf = new Map<string, Set<string>>();
+  for (const l of links) {
+    let set = usersOf.get(l.group_id);
+    if (!set) usersOf.set(l.group_id, (set = new Set()));
+    set.add(l.user_id);
+  }
   const per: Record<string, { owe: Item[]; get: Item[]; old: Item[]; ended: { title: string; owe: Item[]; get: Item[] }[] }> = {};
   const slot = (u: string) => (per[u] ??= { owe: [], get: [], old: [], ended: [] });
-  for (const row of groups ?? []) {
+  for (const row of groups) {
     const g = row.data as Group & { ends?: string };
-    const users = new Set<string>((links ?? []).filter((l: { group_id: string }) => l.group_id === row.id).map((l: { user_id: string }) => l.user_id));
+    const users = usersOf.get(row.id) ?? new Set<string>();
     const byId = Object.fromEntries((g.members ?? []).map((m) => [m.id, m]));
     const cur = g.currency || "CZK", group = g.name || "Skupina";
     const ended = typeof g.ends === "string" && /^\d{4}-\d{2}-\d{2}$/.test(g.ends) && dayDiff(today, g.ends) === 1;
@@ -160,7 +190,8 @@ async function daily(admin: any, keys: { publicKey: string; privateKey: string }
   let ids = Object.keys(per);
   if (only) ids = ids.filter((id) => id === only);
   if (!ids.length) return { today, monthly: 0, overdue: 0, ended: 0, sent: 0 };
-  const { data: prefs } = await admin.from("user_prefs").select("user_id,notify").in("user_id", ids);
+  // deno-lint-ignore no-explicit-any
+  const prefs = await inChunks<{ user_id: string; notify: any }>(ids, (part) => admin.from("user_prefs").select("user_id,notify").in("user_id", part));
   const out: { uid: string; title: string; body: string; tag: string }[] = [];
   const count = { monthly: 0, overdue: 0, ended: 0 };
   for (const id of ids) {
@@ -197,7 +228,8 @@ async function daily(admin: any, keys: { publicKey: string; privateKey: string }
     }
   }
   if (!out.length) return { today, ...count, sent: 0 };
-  const { data: subs } = await admin.from("push_subscriptions").select("user_id,endpoint,p256dh,auth").in("user_id", [...new Set(out.map((o) => o.uid))]);
+  const subs = await inChunks<{ user_id: string; endpoint: string; p256dh: string; auth: string }>([...new Set(out.map((o) => o.uid))],
+    (part) => admin.from("push_subscriptions").select("user_id,endpoint,p256dh,auth").in("user_id", part));
   if (dry) return { today, ...count, devices: subs?.length ?? 0, sent: 0 };
   webpush.setVapidDetails("https://ruzickavisuals.github.io/vyrovnano/", keys.publicKey, keys.privateKey);
   let sent = 0;
@@ -218,8 +250,8 @@ async function daily(admin: any, keys: { publicKey: string; privateKey: string }
     }
   }
   await Promise.all(jobs);
-  if (dead.length) await admin.from("push_subscriptions").delete().in("endpoint", [...new Set(dead)]);
-  return { today, ...count, devices: subs?.length ?? 0, sent };
+  for (const part of chunks([...new Set(dead)])) await admin.from("push_subscriptions").delete().in("endpoint", part);
+  return { today, ...count, devices: subs.length, sent };
 }
 
 export default {
@@ -235,25 +267,38 @@ export default {
         const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(backupKey));
         const got = [...new Uint8Array(digest)].map((x) => x.toString(16).padStart(2, "0")).join("");
         if (!want || want.length !== 64 || backupKey.length < 40 || want !== got) return Response.json({ error: "unauthorized" }, { status: 401 });
-        const [groups, members, prefs, admins] = await Promise.all([
-          a.from("groups").select("id,data,version,invite,owner,created_at,updated_at").order("created_at"),
-          a.from("group_members").select("group_id,user_id,joined_at").order("joined_at"),
-          a.from("user_prefs").select("user_id,notify"),
-          a.from("app_admins").select("user_id"),
-        ]);
-        if (groups.error || members.error) return Response.json({ error: "read failed" }, { status: 500 });
-        // Účty: jen kdo je kdo (bez hesel – ta má jen přihlašovací služba a ani tady k nim není přístup).
-        let users: unknown[] = [];
+        // Všechno po stránkách podle klíče (databáze jinak vrátí nejvýš 1000 řádků). Neúplná záloha je horší než žádná:
+        // při jakékoli chybě čtení vracíme 500, nikdy jen část dat. Pořadí ve výsledku je jako dřív (podle času vzniku).
+        type U = { id: string; email?: string; created_at?: string; app_metadata?: { provider?: string }; user_metadata?: { full_name?: string; name?: string } };
+        type G = { id: string; created_at: string };
+        type M = Link & { joined_at: string };
+        let groups: G[], members: M[], prefs: unknown[], admins: unknown[], users: unknown[];
+        const byTime = <T,>(key: keyof T, tie: (x: T) => string) => (x: T, y: T) =>
+          String(x[key]) < String(y[key]) ? -1 : String(x[key]) > String(y[key]) ? 1 : tie(x) < tie(y) ? -1 : tie(x) > tie(y) ? 1 : 0;
         try {
-          const { data: u } = await a.auth.admin.listUsers({ page: 1, perPage: 1000 });
-          users = (u?.users ?? []).map((x: { id: string; email?: string; created_at?: string; app_metadata?: { provider?: string }; user_metadata?: { full_name?: string; name?: string } }) => ({
+          [groups, members, prefs, admins] = await Promise.all([
+            allRows<G>((after, n) => afterId(a.from("groups").select("id,data,version,invite,owner,created_at,updated_at"), after, n), GROUP_PAGE),
+            allRows<M>((after, n) => afterLink(a.from("group_members").select("group_id,user_id,joined_at"), after, n)),
+            allRows<{ user_id: string }>((after, n) => afterUser(a.from("user_prefs").select("user_id,notify"), after, n)),
+            allRows<{ user_id: string }>((after, n) => afterUser(a.from("app_admins").select("user_id"), after, n)),
+          ]);
+          groups.sort(byTime<G>("created_at", (x) => x.id));
+          members.sort(byTime<M>("joined_at", (x) => x.group_id + x.user_id));
+          // Účty: jen kdo je kdo (bez hesel – ta má jen přihlašovací služba a ani tady k nim není přístup).
+          // Účty se stránkují posunem (přihlašovací služba jinak neumí): kdyby se mezi stránkami někdo
+          // zaregistroval, mohl by se objevit dvakrát – proto každý účet jen jednou.
+          const seen = new Set<string>();
+          users = (await allUsers<U>((page, perPage) => a.auth.admin.listUsers({ page, perPage })))
+            .filter((x) => !seen.has(x.id) && !!seen.add(x.id)).map((x) => ({
             id: x.id, email: x.email ?? "", created_at: x.created_at, provider: x.app_metadata?.provider ?? "",
             name: x.user_metadata?.full_name ?? x.user_metadata?.name ?? "",
           }));
-        } catch (_) { /* záloha skupin je důležitější než seznam účtů */ }
+        } catch (_) {
+          return Response.json({ error: "read failed" }, { status: 500 });
+        }
         return Response.json({
           app: "vyrovnano", kind: "full-backup", taken_at: new Date().toISOString(),
-          groups: groups.data, group_members: members.data, user_prefs: prefs.data ?? [], app_admins: admins.data ?? [], users,
+          groups, group_members: members, user_prefs: prefs, app_admins: admins, users,
         });
       }
       // Plánovač databáze se neprokazuje účtem, ale tajným heslem z tabulky app_secrets.

@@ -293,6 +293,116 @@ end;
 $$;
 revoke execute on function public.protect_members(jsonb, jsonb, uuid, boolean, boolean) from public, anon, authenticated;
 
+-- Časová razítka: razítko víc než 10 minut v budoucnosti (špatné hodiny zařízení) je neplatné. server_time slouží
+-- aplikaci k opravě hodin; fix_future v save_group nechá s neplatným razítkem uloženou verzi téže položky,
+-- a jen když žádná není, srovná razítko na teď. Podrobně v supabase/migrace/2026-12-13-casova-razitka.sql.
+create or replace function public.server_time()
+returns bigint
+language sql volatile set search_path = ''
+as $$
+  select floor(extract(epoch from clock_timestamp()) * 1000)::bigint;
+$$;
+revoke execute on function public.server_time() from public, anon;
+grant execute on function public.server_time() to authenticated;
+
+create or replace function public.fix_future(p_new jsonb, p_old jsonb)
+returns jsonb
+language plpgsql volatile set search_path = ''
+as $$
+declare
+  now_ms bigint := floor(extract(epoch from clock_timestamp()) * 1000)::bigint;
+  lim numeric := now_ms + 600000; -- 10 minut
+  res jsonb := p_new;
+  old_entries jsonb := '{}'::jsonb; -- id → uložený záznam
+  old_dead jsonb := case when jsonb_typeof(p_old -> 'dead') = 'object' then p_old -> 'dead' else '{}'::jsonb end;
+  new_dead jsonb := case when jsonb_typeof(p_new -> 'dead') = 'object' then p_new -> 'dead' else '{}'::jsonb end;
+  ents jsonb := '[]'::jsonb;
+  e jsonb;
+  o jsonb;
+  k text;
+  v jsonb;
+  bad_mu boolean := jsonb_typeof(p_new -> 'mu') = 'number' and (p_new ->> 'mu')::numeric > lim;
+  old_members jsonb := case when jsonb_typeof(p_old -> 'members') = 'array' then p_old -> 'members' else '[]'::jsonb end;
+begin
+  -- Rychlá cesta: žádné neplatné razítko.
+  if not bad_mu
+     and not (jsonb_typeof(p_new -> 'entries') = 'array' and exists (
+       select 1 from jsonb_array_elements(p_new -> 'entries') as t(x)
+       where jsonb_typeof(t.x -> 'u') = 'number' and (t.x ->> 'u')::numeric > lim))
+     and not exists (
+       select 1 from jsonb_each(new_dead) as d
+       where jsonb_typeof(d.value) = 'number' and (d.value #>> '{}')::numeric > lim) then
+    return p_new;
+  end if;
+
+  if jsonb_typeof(p_old -> 'entries') = 'array' then
+    select coalesce(jsonb_object_agg(t.x ->> 'id', t.x), '{}'::jsonb) into old_entries
+      from jsonb_array_elements(p_old -> 'entries') as t(x) where t.x ? 'id';
+  end if;
+
+  -- Záznamy.
+  if jsonb_typeof(p_new -> 'entries') = 'array' then
+    for e in select t.x from jsonb_array_elements(p_new -> 'entries') with ordinality as t(x, ord) order by t.ord loop
+      if jsonb_typeof(e -> 'u') = 'number' and (e ->> 'u')::numeric > lim then
+        o := old_entries -> (e ->> 'id');
+        if o is not null then
+          ents := ents || jsonb_build_array(o);                       -- uložená verze beze změny
+        elsif old_dead ? (e ->> 'id') then
+          new_dead := jsonb_set(new_dead, array[e ->> 'id'], old_dead -> (e ->> 'id')); -- zůstane smazaný
+        else
+          ents := ents || jsonb_build_array(jsonb_set(e, '{u}', to_jsonb(now_ms)));
+        end if;
+      else
+        ents := ents || jsonb_build_array(e);
+      end if;
+    end loop;
+    res := jsonb_set(res, '{entries}', ents);
+  end if;
+
+  -- Smazané záznamy.
+  for k, v in select d.key, d.value from jsonb_each(new_dead) as d loop
+    if jsonb_typeof(v) = 'number' and (v #>> '{}')::numeric > lim then
+      if old_dead ? k then
+        new_dead := jsonb_set(new_dead, array[k], old_dead -> k);
+      elsif old_entries ? k then
+        -- Uložený záznam neplatné smazání přežije.
+        new_dead := new_dead - k;
+        if not exists (select 1 from jsonb_array_elements(coalesce(res -> 'entries', '[]'::jsonb)) as t(x) where t.x ->> 'id' = k) then
+          res := jsonb_set(res, '{entries}', coalesce(res -> 'entries', '[]'::jsonb) || jsonb_build_array(old_entries -> k));
+        end if;
+      else
+        new_dead := jsonb_set(new_dead, array[k], to_jsonb(now_ms));
+      end if;
+    end if;
+  end loop;
+  if jsonb_typeof(p_new -> 'dead') = 'object' or new_dead <> '{}'::jsonb then
+    res := jsonb_set(res, '{dead}', new_dead);
+  end if;
+
+  -- Nastavení skupiny (mu): s neplatným mu zůstane uložené nastavení. Členy doplníme jen o nové, na které
+  -- odkazuje některý záznam (plátce nebo podíl) – odebraný člen bez záznamů se tak nevrátí. protect_members je pak zkontroluje.
+  if bad_mu then
+    if jsonb_typeof(p_old -> 'mu') = 'number' then
+      foreach k in array array['name', 'emoji', 'color', 'currency', 'rec', 'ends', 'cats', 'catx', 'mu'] loop
+        if p_old ? k then res := jsonb_set(res, array[k], p_old -> k); else res := res - k; end if;
+      end loop;
+      res := jsonb_set(res, '{members}', old_members || coalesce((
+        select jsonb_agg(t.m order by t.ord)
+        from jsonb_array_elements(case when jsonb_typeof(p_new -> 'members') = 'array' then p_new -> 'members' else '[]'::jsonb end)
+          with ordinality as t(m, ord)
+        where not exists (select 1 from jsonb_array_elements(old_members) as om(x) where om.x ->> 'id' = t.m ->> 'id')
+          and exists (select 1 from jsonb_array_elements(coalesce(res -> 'entries', '[]'::jsonb)) as re(x)
+                      where re.x ->> 'paidBy' = t.m ->> 'id'
+                         or (jsonb_typeof(re.x -> 'parts') = 'object' and re.x -> 'parts' ? (t.m ->> 'id')))), '[]'::jsonb));
+    else
+      res := jsonb_set(res, '{mu}', to_jsonb(now_ms));
+    end if;
+  end if;
+  return res;
+end;
+$$;
+revoke execute on function public.fix_future(jsonb, jsonb) from public, anon, authenticated;
+
 create or replace function public.save_group(p_gid uuid, p_data jsonb, p_expected integer)
 returns integer
 language plpgsql security definer set search_path = ''
@@ -312,8 +422,9 @@ begin
     if (select count(*) from public.groups g where g.owner = me) >= 200 then
       raise exception 'too many groups';
     end if;
+    -- Nová skupina: není s čím porovnávat, neplatná razítka se jen srovnají na teď.
     insert into public.groups (id, data, owner)
-      values (p_gid, public.protect_members(null, p_data, me, true, adm), me)
+      values (p_gid, public.protect_members(null, public.fix_future(p_data, null), me, true, adm), me)
       on conflict (id) do nothing returning version into v;
     if v is null then return -1; end if;
     insert into public.group_members (group_id, user_id) values (p_gid, me);
@@ -324,6 +435,8 @@ begin
     raise exception 'forbidden';
   end if;
   select g.data, g.owner into old_data, old_owner from public.groups g where g.id = p_gid for update;
+  -- Razítka z budoucnosti (špatné hodiny zařízení): proti uloženým datům, viz fix_future.
+  p_data := public.fix_future(p_data, old_data);
   update public.groups g
     set data = public.protect_members(old_data, p_data, me, adm or coalesce(old_owner = me, false), adm),
         version = g.version + 1, updated_at = now()

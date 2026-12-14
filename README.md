@@ -56,6 +56,8 @@ Přihlášení přes Google funguje jen z adres povolených v Supabase (Authenti
 | `supabase/migrace/` | Jednotlivé změny schématu podle data |
 | `supabase/functions/notify/` | Edge Function pro rozesílání notifikací |
 | `privacy.html` | Zásady ochrany soukromí |
+| `tests/` | Automatické testy (`node --test tests/`); do aplikace ani do `sw.js` nepatří |
+| `package.json` | Jen kvůli testům (ES moduly); aplikace žádné balíčky nepoužívá |
 
 ## Nasazení
 
@@ -81,6 +83,7 @@ Projekt: `pfikocjcjleshidgwapi`. Přístup do administrace má jen Filip a musí
 - **Klíč v `config.js`** je veřejný (publishable). Smí být v repozitáři. Všechna ochrana dat stojí na pravidlech RLS v databázi, ne na utajení klíče.
 - **Tajné klíče** (service role, heslo k databázi) v repozitáři nejsou a nesmí se tam dostat.
 - **Schéma** se mění v SQL editoru v administraci. Každou změnu ulož jako nový soubor do `supabase/migrace/` a promítni do `supabase.sql`.
+- **Pořadí nasazení:** nejdřív migrace v SQL editoru (a případně Edge Function), teprve potom push aplikace do `main`. Nová verze aplikace počítá s funkcemi z migrace.
 - **Edge Function `notify`** se nasazuje z administrace (Edge Functions → notify → Deploy). Klíče pro Web Push si generuje sama a ukládá do tabulky `app_secrets`.
 - **Úložiště `uctenky`** je soukromé. K souborům se dostanou jen členové skupiny, kontroluje to funkce `can_use_receipt`.
 - **Zálohy v databázi** běží přes `pg_cron` každých 15 minut (`backup_groups`).
@@ -90,6 +93,7 @@ Projekt: `pfikocjcjleshidgwapi`. Přístup do administrace má jen Filip a musí
 - Cizí číslo účtu smí měnit jen administrátor. Uživatel mění jen své vlastní.
 - Administrátor v aplikaci nevidí cizí skupiny.
 - Platba přes QR kód nenese předvyplněnou zprávu.
+- Data skupiny se při ukládání nikdy neořezávají. Skupina přes limit (5000 záznamů, 100 členů, 50 pravidelných plateb, 30 kategorií) se přestane synchronizovat a aplikace ukáže „Skupina je plná“; po smazání pár starých plateb na zařízení se synchronizace sama obnoví.
 - Znaménko a barva částky u platby vždy odpovídají skutečnému směru peněz (funkce `myImpact` v `logic.js`).
 
 ## Co v repozitáři není
@@ -100,7 +104,8 @@ Projekt: `pfikocjcjleshidgwapi`. Přístup do administrace má jen Filip a musí
 
 ## Kontrola po změně
 
-1. Spusť lokálně v ukázkovém režimu a projdi: nová platba, všechny tři způsoby dělení, úprava skupiny, záložka Dluhy.
-2. Vyzkoušej úzké okno (375 px) a tmavý i světlý režim.
-3. V konzoli prohlížeče nesmí být chyby ani porušení CSP.
-4. Po nasazení ověř číslo verze v záložce Účet.
+1. Spusť testy: `node --test tests/` (Node 23.6 nebo novější, nic se neinstaluje). Testy nikam nepřipojují – každý požadavek na Supabase v nich skončí chybou.
+2. Spusť lokálně v ukázkovém režimu a projdi: nová platba, všechny tři způsoby dělení, úprava skupiny, záložka Dluhy.
+3. Vyzkoušej úzké okno (375 px) a tmavý i světlý režim.
+4. V konzoli prohlížeče nesmí být chyby ani porušení CSP.
+5. Po nasazení ověř číslo verze v záložce Účet.

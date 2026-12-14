@@ -150,14 +150,14 @@ export function titleStarts(group) {
   return out.sort((a, b) => a.label.localeCompare(b.label, 'cs', { sensitivity: 'base' }));
 }
 // Zpětné zařazení: záznamy, jejichž název odpovídá klíčovým slovům vlastní kategorie, do ní přesune.
-export function applyCats(group, now = Date.now()) {
+export function applyCats(group, now = clock()) {
   let n = 0;
   const entries = group.entries.map((e) => {
     if (e.kind === 'transfer') return e;
     const c = customCategory(group, e.title);
     if (!c || e.category === c) return e;
     n++;
-    return { ...e, category: c, u: now };
+    return { ...e, category: c, u: Math.max(now, (e.u || 0) + 1) };
   });
   return n ? { ...group, entries, moved: n } : group;
 }
@@ -165,6 +165,67 @@ export function applyCats(group, now = Date.now()) {
 export const CURRENCIES = ['CZK', 'EUR', 'USD', 'GBP', 'PLN', 'HUF', 'CHF'];
 
 export const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+
+/* ---------- Časová razítka změn ---------- */
+// Při slučování z více zařízení vyhrává novější razítko (u záznamu `u`, u nastavení skupiny `mu`, u smazání `dead`).
+// Hodiny zařízení ale můžou jít špatně. Proto: 1) čas opravíme o rozdíl proti serveru, když ho známe (setClockSkew),
+// 2) nové razítko je vždy aspoň o 1 ms větší než to, které přepisuje – úprava tak vyhraje i na zařízení, kterému hodiny jdou pozadu.
+// Ověřený rozdíl si pamatujeme i v zařízení (vyrovnano.clock = { skew, at }), platí CLOCK_TTL od ověření.
+// Jinak by po každém spuštění bez připojení byly hodiny neověřené: úprava z telefonu s hodinami napřed
+// by dostala budoucí razítko a po připojení (už s ověřenými hodinami) by tiše prohrála.
+const CLOCK_KEY = 'vyrovnano.clock';
+export const CLOCK_TTL = 7 * 864e5;
+let skew = 0, known = false;
+// Kotva pro poznání ručně přenastavených hodin: čas zařízení a monotónní čas (performance.now) v okamžiku ověření.
+let anchor = null;
+const mark = () => { anchor = typeof performance !== 'undefined' ? { wall: Date.now(), mono: performance.now() } : null; };
+// Posunuly se hodiny zařízení od ověření jinak než monotónní čas (o víc než minutu)? Pak někdo hodiny přenastavil
+// – nebo zařízení spalo (performance.now během spánku často stojí), to rozlišit nejde. Ohlásí to jednou a kotvu posune.
+// Volající (sync.js, checkClock) pak hodiny hned znovu ověří proti serveru.
+export function clockJumped(limit = 60000) {
+  if (!anchor) return false;
+  const d = (Date.now() - anchor.wall) - (performance.now() - anchor.mono);
+  if (Math.abs(d) <= limit) return false;
+  mark();
+  return true;
+}
+// Rozdíl proti serveru (ms). Neplatná hodnota = rozdíl neznáme (server_time ještě neodpověděl).
+export const setClockSkew = (ms) => {
+  known = Number.isFinite(ms);
+  skew = known ? Math.round(ms) : 0;
+  if (known) mark(); else anchor = null;
+  try {
+    if (known) localStorage.setItem(CLOCK_KEY, JSON.stringify({ skew, at: Date.now() + skew }));
+    else localStorage.removeItem(CLOCK_KEY);
+  } catch {}
+};
+// Načte uložený rozdíl (při startu aplikace). `at` je čas ověření podle serveru, porovnává se s opraveným časem.
+export function loadClock() {
+  try {
+    const c = JSON.parse(localStorage.getItem(CLOCK_KEY));
+    if (c && Number.isFinite(c.skew) && Number.isFinite(c.at) && Math.abs(Date.now() + c.skew - c.at) < CLOCK_TTL) {
+      skew = Math.round(c.skew);
+      known = true;
+      mark();
+    }
+  } catch {}
+}
+loadClock();
+export const clock = () => Date.now() + skew;
+// Jsou hodiny ověřené proti serveru? Jen pak smíme cizí razítko prohlásit za „z budoucnosti“ – zařízení,
+// kterému hodiny jdou pozadu, by jinak za budoucí považovalo i úplně správná razítka ostatních.
+export const clockKnown = () => known;
+// Razítko víc než FUTURE_MAX v budoucnosti je neplatné (zařízení se špatnými hodinami): s ním se nesoupeří,
+// prohraje s každou platnou verzí téhož záznamu (sync.js, resolveFuture; na serveru fix_future).
+export const FUTURE_MAX = 10 * 60000;
+// Razítko pro změnu, která přepisuje stav s razítky `prev` (jedno nebo víc čísel). Neplatná budoucí razítka
+// se nepočítají – nová úprava pak dostane platný čas a vyhraje nad verzí, kterou server srovnal.
+// Dokud hodiny nejsou ověřené, počítá se každé razítko (nová úprava je pak vždy o 1 ms novější než přepisovaná).
+export const later = (...prev) => {
+  const now = clock(), max = known ? now + FUTURE_MAX : Infinity;
+  return Math.max(now, ...prev.map((p) => (Number.isFinite(p) && p <= max ? p + 1 : 0)));
+};
+
 export const today = () => {
   const d = new Date();
   return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
@@ -330,7 +391,7 @@ export function settle(bal) {
 //  out (do zdrojové skupiny)  – dlužník „zaplatil“ věřiteli, takže tam dluh zmizí,
 //  in  (do cílové skupiny)    – věřitel „půjčil“ dlužníkovi, takže tam stejný dluh vznikne.
 // Směr se nikdy neotáčí: kdo dlužil, dluží dál, jen v jiné skupině.
-export function debtMove(source, target, pay, debtorIn, creditorIn, now = Date.now()) {
+export function debtMove(source, target, pay, debtorIn, creditorIn, now = clock()) {
   const mv = uid();
   const base = { kind: 'transfer', amount: pay.amount, rate: 1, mode: 'equal', category: 'other', date: today(), u: now, c: now, mv };
   return {
@@ -457,6 +518,9 @@ export function nextDue(date, every, day) {
   const len = new Date(Date.UTC(ny, nm, 0)).getUTCDate();
   return `${ny}-${pad(nm)}-${pad(Math.min(day || d, len))}`;
 }
+// Razítko automaticky zapsaného pravidelného záznamu. Starší verze aplikace dávaly 8:00 UTC v den termínu
+// (ráno ještě „v budoucnosti“); sync.js takové razítko u nezměněného záznamu převede na tohle (legacyRec).
+export const recStamp = (date) => Date.parse(date + 'T00:00:00Z') - 864e5;
 // Zapíše do skupiny všechny pravidelné výdaje, jejichž termín už nastal, a posune jim další termín.
 // Vrací tutéž skupinu, když není co dělat. Záznam má pevné id (šablona + datum) a pevný čas úpravy,
 // takže když ho ve stejnou chvíli vytvoří dvě zařízení, nezdvojí se, a ručně smazaný se nevrátí.
@@ -471,12 +535,14 @@ export function runRecurring(g, now = today()) {
     let next = r.next;
     for (let i = 0; i < 36 && next <= now; i++) {
       const id = `${r.id}-${next.replace(/-/g, '')}`;
-      const t = Date.parse(next + 'T08:00:00Z'); // pevný čas, na všech zařízeních stejný
+      // Pevné razítko úpravy, na všech zařízeních stejné a vždy v minulosti (den před termínem, 00:00 UTC):
+      // budoucí razítko by bylo neplatné a ruční smazání by se mohlo vrátit. Čas zadání (c) a historie zůstávají v 8:00 UTC.
+      const t = recStamp(next), shown = Date.parse(next + 'T08:00:00Z');
       if (Object.keys(parts).length && !have.has(id) && !(g.dead?.[id] >= t)) {
         have.add(id);
         added.push({ id, kind: r.kind, title: r.title, amount: r.amount, currency: r.currency, rate: r.rate, paidBy: r.paidBy,
-          mode: r.mode, parts, category: r.category, date: next, u: t, c: t, rid: r.id });
-        log.push({ id: `r${id}`, t, n: 'Automaticky', a: 'add', text: `pravidelný ${r.kind === 'income' ? 'příjem' : r.kind === 'transfer' ? 'převod' : 'výdaj'} „${r.title}“ (${fmt(r.amount, r.currency)})` });
+          mode: r.mode, parts, category: r.category, date: next, u: t, c: shown, rid: r.id });
+        log.push({ id: `r${id}`, t: shown, n: 'Automaticky', a: 'add', text: `pravidelný ${r.kind === 'income' ? 'příjem' : r.kind === 'transfer' ? 'převod' : 'výdaj'} „${r.title}“ (${fmt(r.amount, r.currency)})` });
       }
       next = nextDue(next, r.every, r.day);
     }
@@ -484,6 +550,6 @@ export function runRecurring(g, now = today()) {
   });
   const seen = new Set((g.log || []).map((x) => x.id));
   if (!rec.some((r, i) => r !== g.rec[i])) return g; // jen šablony s plátcem, který už ve skupině není
-  return { ...g, rec, mu: Date.now(), entries: [...g.entries, ...added],
+  return { ...g, rec, mu: later(g.mu), entries: [...g.entries, ...added],
     log: [...(g.log || []), ...log.filter((x) => !seen.has(x.id))].sort((a, b) => a.t - b.t).slice(-300) };
 }

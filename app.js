@@ -1,11 +1,11 @@
 import { options, html, render, useState, useEffect, useLayoutEffect, useMemo, useRef } from './vendor/preact-htm.js';
 import {
   CATS, cat, catOf, guessCategory, learnedCategory, registerCats, customCategory, applyCats, groupCats, catHidden, isBuiltin, setCatGroup, titleStarts, CURRENCIES, uid, today, fmt, parseAmount, groupAmount, groupExpr, hasOp, myImpact, allocate, baseAmount, shares,
-  balances, settle, stats, debtMove, vocative, toIban, spayd, dateLabel, seed, nextDue, runRecurring,
+  balances, settle, stats, debtMove, vocative, toIban, spayd, dateLabel, seed, nextDue, runRecurring, clock, later,
 } from './logic.js';
 import {
   syncEnabled, shared, canon, merge, sanitize, sig, LOG_MAX, RECEIPT_MAX, uploadReceipt, receiptBlob, rememberReceipt, deleteReceipts, listRemote, joinRemote, leaveRemote,
-  resetInvite, kickRemote, remoteVersion, deleteAccount, groupUserIds, syncGroup, listBackups, getBackup, isAdmin, savePushSub, deletePushSub, getNotifyPrefs, setNotifyPrefs,
+  resetInvite, kickRemote, remoteVersion, deleteAccount, groupUserIds, syncGroup, mergeRemote, GroupFullError, listBackups, getBackup, isAdmin, savePushSub, deletePushSub, getNotifyPrefs, setNotifyPrefs,
 } from './sync.js';
 import {
   getSession, onAuthChange, signUp, signIn, signInWithGoogle, sendPasswordReset,
@@ -3193,6 +3193,7 @@ function App({ user, recovery }) {
   const gidRef = useRef(gid);
   gidRef.current = gid;
   const busy = useRef({});
+  const fullWarned = useRef({}); // skupiny, u kterých už uživatel ví, že jsou plné
   const synced = useRef({});
   const versions = useRef({});
   // Zprávy pro ostatní členy čekají, až se změna uloží na server; pak se odešlou jako notifikace.
@@ -3340,8 +3341,11 @@ function App({ user, recovery }) {
         setGroups((gs) => {
           const x = gs.find((g) => g.id === id);
           if (!x) return gs;
-          const local = sanitize(shared(x));
-          const m = merge(local, res.data);
+          // Mezitím se skupina přes limit nezvětší potichu: oříznutou kopii bychom uložili místo celé.
+          let local;
+          try { local = sanitize(shared(x), true); } catch { return gs; }
+          // Razítka „z budoucnosti“ (zařízení se špatnými hodinami) prohrají s platnou verzí ze serveru.
+          const m = mergeRemote(local, res.data);
           const same = canon(m) === canon(local) && x.invite === res.invite && x.owner === res.owner && x.remote;
           // Beze změny vracíme tentýž seznam, takže se nic nepřekresluje ani znovu neukládá.
           if (same) return gs;
@@ -3350,8 +3354,13 @@ function App({ user, recovery }) {
         });
       }
       setSyncState('ok');
-    } catch {
+    } catch (e) {
       setSyncState('err');
+      // Plná skupina se sama nespraví: řekneme to (jednou za spuštění aplikace), jinak by se změny tiše neukládaly.
+      if (e instanceof GroupFullError && fullWarned.current[id] !== e.message) {
+        fullWarned.current[id] = e.message;
+        notify(e.message);
+      }
     } finally {
       busy.current[id] = false;
     }
@@ -3435,7 +3444,7 @@ function App({ user, recovery }) {
   // Přidá do skupiny řádek historie úprav: kdo (já), kdy (teď) a co se stalo.
   const logged = (g, a, text) => {
     const me = g.members.find((m) => m.id === g.me);
-    const row = { id: uid(), t: Date.now(), by: me?.id, n: me?.name || prof.name || '', a, text: String(text).slice(0, 300) };
+    const row = { id: uid(), t: clock(), by: me?.id, n: me?.name || prof.name || '', a, text: String(text).slice(0, 300) };
     return { ...g, log: [...(g.log || []), row].slice(-LOG_MAX) };
   };
   const putGroup = (g) => {
@@ -3443,7 +3452,7 @@ function App({ user, recovery }) {
     close();
   };
   function saveGroupForm(g) {
-    let out = { ...g, mu: Date.now() };
+    let out = { ...g, mu: later(g.mu, groups.find((x) => x.id === g.id)?.mu) };
     if (user) {
       if (!groups.some((x) => x.id === g.id)) out.id = crypto.randomUUID();
       out.members = out.members.map((m) => ({ ...m, uid: m.id === out.me ? user.id : m.uid === user.id ? undefined : m.uid }));
@@ -3483,9 +3492,10 @@ function App({ user, recovery }) {
   }
   const saveEntry = (e, note, type = 'entry', push = null, every = '') => {
     const old = group.entries.find((x) => x.id === e.id);
-    const now = Date.now();
+    const now = clock();
     // c = kdy byl záznam zadán, cb = kdo ho zadal; při úpravách se nemění.
-    const entry = { ...e, u: now, c: old ? old.c : now, cb: old ? old.cb : group.me || undefined };
+    // u = čas úpravy: vždy novější než verze, kterou úprava přepisuje (i když hodiny zařízení jdou pozadu).
+    const entry = { ...e, u: later(old?.u, e.u), c: old ? old.c : now, cb: old ? old.cb : group.me || undefined };
     const has = !!old;
     const what = e.kind === 'transfer' ? 'převod' : e.kind === 'income' ? 'příjem' : 'výdaj';
     const text = note || `${has ? 'upraven' : 'nový'} ${what} „${e.title}“ (${fmt(e.amount, e.currency)})`;
@@ -3508,7 +3518,7 @@ function App({ user, recovery }) {
       const r = { id: uid(), kind: e.kind, title: e.title, amount: e.amount, currency: e.currency, rate: e.rate, paidBy: e.paidBy,
         mode: e.mode, parts: e.parts, category: e.category, every, day, next: nextDue(e.date, every, day) };
       out = { ...logged(out, 'group', `nastaveno opakování „${e.title}“ (${fmt(e.amount, e.currency)}, ${every === 'week' ? 'každý týden' : 'každý měsíc'})`),
-        rec: [...(out.rec || []), r].slice(-50), mu: now };
+        rec: [...(out.rec || []), r].slice(-50), mu: later(group.mu) };
     }
     if (!push) haptic(has ? 'light' : 'success');
     putGroup(out);
@@ -3517,7 +3527,7 @@ function App({ user, recovery }) {
     if (!(await ask(`Zrušit opakování „${r.title}“ (${fmt(r.amount, r.currency)})? Už zapsané záznamy zůstanou, nové se přestanou přidávat.`, { ok: 'Zrušit opakování' }))) return;
     setGroups((gs) => gs.map((g) => (g.id !== group.id ? g : {
       ...logged(g, 'group', `zrušeno opakování „${r.title}“ (${fmt(r.amount, r.currency)})`),
-      rec: (g.rec || []).filter((x) => x.id !== r.id), mu: Date.now(),
+      rec: (g.rec || []).filter((x) => x.id !== r.id), mu: later(g.mu),
     })));
   }
   // Pravidelné výdaje, jejichž den už nastal, se zapíšou samy: při každé změně dat a při návratu do aplikace.
@@ -3535,8 +3545,9 @@ function App({ user, recovery }) {
   async function deleteEntry(id) {
     const e = group.entries.find((x) => x.id === id);
     if (!e) return;
-    const now = Date.now();
-    const drop = (g, eid) => ({ ...g, entries: g.entries.filter((x) => x.id !== eid), dead: { ...(g.dead || {}), [eid]: now } });
+    // Razítko smazání musí být novější než poslední úprava záznamu, jinak by se smazaný záznam při slučování vrátil.
+    const drop = (g, eid) => ({ ...g, entries: g.entries.filter((x) => x.id !== eid),
+      dead: { ...(g.dead || {}), [eid]: later(g.entries.find((x) => x.id === eid)?.u, g.dead?.[eid]) } });
     if (e.mv) {
       // Převedený dluh: druhá část leží v jiné skupině a maže se zároveň.
       const other = groups.find((g) => g.id === e.mvg);
@@ -3673,11 +3684,11 @@ function App({ user, recovery }) {
     const joined = (g) => logged(g, 'join', had ? `změnil(a), kdo ve skupině je: teď ${who}`
       : id ? `připojil(a) se ke skupině jako ${who}` : `připojil(a) se ke skupině jako nový člen ${who}`);
     if (id) {
-      putGroup(joined({ ...group, mu: Date.now(), me: id,
+      putGroup(joined({ ...group, mu: later(group.mu), me: id,
         members: rest.map((m) => (m.id === id ? { ...m, ...mine, avatar: m.avatar || profile.avatar, iban: m.iban || profile.iban || undefined } : m)) }));
     } else {
       const m = { id: uid(), name: newName, avatar: profile.avatar, iban: profile.iban || undefined, ...mine };
-      putGroup(joined({ ...group, mu: Date.now(), me: m.id, members: [...rest, m] }));
+      putGroup(joined({ ...group, mu: later(group.mu), me: m.id, members: [...rest, m] }));
       if (!profile.name) setProfile({ ...profile, name: newName });
     }
   }
@@ -3690,7 +3701,7 @@ function App({ user, recovery }) {
       const name = p.name && (me.name === 'Já' || me.name === prof.name) ? p.name : me.name;
       const iban = p.iban !== (profile.iban || '') ? (p.iban || undefined) : me.iban;
       if (name === me.name && me.avatar === p.avatar && (me.iban || '') === (iban || '')) return g;
-      return { ...g, mu: Date.now(), members: g.members.map((m) => (m === me ? { ...m, name, avatar: p.avatar, iban } : m)) };
+      return { ...g, mu: later(g.mu), members: g.members.map((m) => (m === me ? { ...m, name, avatar: p.avatar, iban } : m)) };
     }));
     close();
   }
@@ -3710,7 +3721,7 @@ function App({ user, recovery }) {
         if (ref.current.some((x) => x.name === g.name) &&
             !(await ask(`Skupinu „${g.name}“ už máš. Importovat ji znovu jako další skupinu?`))) return;
         const id = user ? crypto.randomUUID() : uid();
-        setGroups((gs) => [...gs, logged({ ...g, id, mu: Date.now() }, 'import', `skupina importována ze Settle Up (${plural(imported, 'záznam', 'záznamy', 'záznamů')})`)]);
+        setGroups((gs) => [...gs, logged({ ...g, id, mu: clock() }, 'import', `skupina importována ze Settle Up (${plural(imported, 'záznam', 'záznamy', 'záznamů')})`)]);
         setGid(id);
         if (skipped) notify(`Načteno ${imported} záznamů. ${skipped} řádků se nepodařilo přečíst a bylo přeskočeno.`);
       } catch (e) {
@@ -3742,7 +3753,8 @@ function App({ user, recovery }) {
     try {
       const data = await getBackup(group.id, at);
       if (!data) throw new Error('nenalezeno');
-      const now = Date.now();
+      // Jedno razítko novější než cokoli ve skupině: obnovené záznamy i nová smazání tak při slučování vyhrají.
+      const now = later(group.mu, ...group.entries.map((e) => e.u), ...Object.values(group.dead || {}), ...data.entries.map((e) => e.u));
       const keep = new Set(data.entries.map((e) => e.id));
       const dead = { ...(group.dead || {}) };
       for (const e of group.entries) if (!keep.has(e.id)) dead[e.id] = now;
@@ -3771,7 +3783,7 @@ function App({ user, recovery }) {
     try {
       const t = await kickRemote(group.id, userId);
       setGroups((gs) => gs.map((g) => (g.id !== group.id ? g : {
-        ...g, mu: Date.now(), invite: /^[0-9a-f]{32}$/.test(t) ? t : g.invite,
+        ...g, mu: later(g.mu), invite: /^[0-9a-f]{32}$/.test(t) ? t : g.invite,
         members: g.members.map((m) => (m.uid === userId ? { ...m, uid: undefined } : m)),
       })));
     } catch {
